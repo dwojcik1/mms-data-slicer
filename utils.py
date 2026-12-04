@@ -605,7 +605,9 @@ def get_data_time_range(dataset_id: str) -> tuple:
     """
     try:
         from cdasws import CdasWs
-        cdas = CdasWs()
+        # Short timeout: this runs on page load, and a CDAWeb outage must not
+        # block the form. On failure the caller falls back to the mission range.
+        cdas = CdasWs(timeout=(4, 8))
         
         # Get dataset info which includes TimeInterval
         datasets = cdas.get_datasets(idPattern=dataset_id)

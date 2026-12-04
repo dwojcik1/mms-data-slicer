@@ -5,14 +5,13 @@ Kinetic scale time series processing for space plasma physics.
 """
 
 import streamlit as st
-import streamlit.components.v1 as components
 import time
 from contextlib import contextmanager
 
 # MUST be first Streamlit command
 st.set_page_config(
     page_title="MMS Turbulence Laboratory",
-    page_icon=":satellite:",
+    page_icon="assets/favicon.png",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -20,18 +19,20 @@ st.set_page_config(
 
 
 
+import io
 import numpy as np
+import pandas as pd
 
 # Local imports
 from styles import apply_custom_css
 from utils import (
-    CDFLoader, extract_component, get_variable_metadata, 
+    CDFLoader, extract_component, 
     get_component_label, VariableMetadata
 )
-from physics import compute_psd_welch, compute_pdf, compute_statistics, compute_pvi
+from physics import compute_psd_welch, compute_statistics, compute_pvi
 
 
-from plots import plot_time_series, create_psd_plot, create_pdf_plot, create_stats_display, PLOTLY_CONFIG, PSD_CONFIG
+from plots import plot_time_series, create_psd_plot, create_pdf_plot, PLOTLY_CONFIG, PSD_CONFIG
 
 # ============================================================================
 # Utilities
@@ -52,520 +53,159 @@ def _timed(label: str, enabled: bool, container=None):
         target.caption(f"Timing: {label} {elapsed:.2f}s")
 
 def _subsample_df(df, target_pts: int):
-    """Return a subsampled DataFrame with ~target_pts rows (uniformly spaced)."""
-    if target_pts <= 0:
-        return df
+    """Return ~target_pts rows for display, keeping each bucket's min and max.
+
+    Plain decimation drops spikes that fall between kept samples, which hides
+    exactly the thin current sheets this app looks for. Here every column's
+    minimum and maximum in each time bucket is kept, so the plotted envelope
+    matches the full-resolution data at any zoom level.
+    """
     n = len(df)
-    if n <= target_pts:
+    if target_pts <= 0 or n <= target_pts:
         return df
-    target = max(2, min(target_pts, n))
-    idx = np.linspace(0, n - 1, num=target, dtype=int)
-    # Ensure unique and sorted indices
-    idx = np.unique(idx)
-    return df.iloc[idx].copy()
+    cols = [c for c in df.columns if np.issubdtype(df[c].dtype, np.number)]
+    n_buckets = max(1, target_pts // (2 * max(1, len(cols))))
+    size = int(np.ceil(n / n_buckets))
+
+    keep = [np.array([0, n - 1])]
+    starts = np.arange(n_buckets) * size
+    # One padded buffer per column, in the column's own dtype: converting the
+    # whole frame to float64 would cost ~280 MB for an 8.8M-sample burst set.
+    for c in cols:
+        col = df[c].to_numpy()
+        if col.dtype.kind != 'f':
+            col = col.astype(np.float64)
+        nan = np.isnan(col)
+        buf = np.empty(n_buckets * size, dtype=col.dtype)
+        buf[:n] = col
+        buf[:n][nan] = np.inf
+        buf[n:] = np.inf
+        keep.append(starts + buf.reshape(n_buckets, size).argmin(axis=1))
+        buf[:n][nan] = -np.inf
+        buf[n:] = -np.inf
+        keep.append(starts + buf.reshape(n_buckets, size).argmax(axis=1))
+    idx = np.unique(np.clip(np.concatenate(keep), 0, n - 1))
+    return df.iloc[idx]
 
 
 # ============================================================================
-# Mission Intelligence Modal
+# Mission Info Dialog
 # ============================================================================
 
-@st.dialog("MMS Mission Intelligence", width="large")
+@st.dialog("MMS mission", width="large")
 def view_mission_modal():
-    """Display MMS mission details in a styled modal dialog."""
-    
-    # Custom CSS for modal styling
-    st.markdown("""
-    <style>
-    .mission-modal * {
-        font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-    .mission-header {
-        text-align: center;
-        padding: 10px 0 20px 0;
-    }
-    .mission-header h3 {
-        color: #a78bfa;
-        font-weight: 600;
-        margin-bottom: 12px;
-    }
-    .mission-header p {
-        color: rgba(255,255,255,0.8);
-        font-size: 1.05rem;
-        line-height: 1.6;
-    }
-    .metric-box {
-        background: linear-gradient(135deg, rgba(124,58,237,0.15) 0%, rgba(167,139,250,0.1) 100%);
-        border: 1px solid rgba(124,58,237,0.3);
-        border-radius: 12px;
-        padding: 20px 16px;
-        text-align: center;
-    }
-    .metric-value {
-        font-size: 2rem;
-        font-weight: 700;
-        color: #a78bfa;
-        margin-bottom: 4px;
-    }
-    .metric-label {
-        font-size: 0.85rem;
-        color: rgba(255,255,255,0.6);
-    }
-    .specs-box {
-        background: rgba(255,255,255,0.05);
-        border-left: 3px solid #7c3aed;
-        border-radius: 0 8px 8px 0;
-        padding: 16px 20px;
-        margin: 16px 0;
-    }
-    .specs-box h4 {
-        color: #c4b5fd;
-        font-size: 0.9rem;
-        margin-bottom: 10px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-    }
-    .specs-box ul {
-        list-style: none;
-        padding: 0;
-        margin: 0;
-    }
-    .specs-box li {
-        color: rgba(255,255,255,0.8);
-        padding: 6px 0;
-        border-bottom: 1px solid rgba(255,255,255,0.05);
-    }
-    .science-objectives {
-        background: linear-gradient(135deg, rgba(124,58,237,0.1) 0%, rgba(167,139,250,0.08) 100%);
-        border: 1px solid rgba(124,58,237,0.3);
-        border-radius: 12px;
-        padding: 20px;
-        margin-top: 16px;
-    }
-    .science-objectives h4 {
-        color: #c4b5fd;
-        font-size: 1rem;
-        margin-bottom: 12px;
-    }
-    .science-objectives li {
-        color: rgba(255,255,255,0.85);
-        padding: 8px 0;
-        padding-left: 20px;
-        position: relative;
-    }
-    .science-objectives li::before {
-        content: "→";
-        position: absolute;
-        left: 0;
-        color: #a78bfa;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-    
-    # Header Section
-    st.markdown("""
-    <div class="mission-modal">
-        <div class="mission-header">
-            <h3>🌌 NASA Magnetospheric Multiscale (MMS) Mission</h3>
-            <p>
-                MMS investigates the fundamental physics of <strong>magnetic reconnection</strong>, a universal process 
-                that converts magnetic energy into particle kinetic energy and heat. It is the first mission dedicated 
-                to studying the electron diffusion region at the microphysics scale.
-            </p>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Key Metrics - Bento Row
-    st.markdown("---")
-    col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.markdown("""
-        <div class="metric-box">
-            <div class="metric-value">4</div>
-            <div class="metric-label">Spacecraft<br>Tetrahedral Formation</div>
-        </div>
-        """, unsafe_allow_html=True)
-    
-    with col2:
-        st.markdown("""
-        <div class="metric-box">
-            <div class="metric-value">10 km</div>
-            <div class="metric-label">Min Separation<br>Electron Scale</div>
-        </div>
-        """, unsafe_allow_html=True)
+    """Display MMS mission details in a dialog. Styles live in styles.py."""
 
-    with col3:
-        st.markdown("""
-        <div class="metric-box">
-            <div class="metric-value">30 ms</div>
-            <div class="metric-label">Electron Res.<br>Fast Plasma (FPI)</div>
-        </div>
-        """, unsafe_allow_html=True)
-    
-    with col4:
-        st.markdown("""
-        <div class="metric-box">
-            <div class="metric-value">25</div>
-            <div class="metric-label">Sensors<br>11 Instruments/SC</div>
-        </div>
-        """, unsafe_allow_html=True)
-    
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # Mission Specs & Scientific Objectives
+    st.markdown("""
+    <p class="mission-lede">
+        NASA's Magnetospheric Multiscale mission studies <strong>magnetic reconnection</strong>, the process
+        that converts magnetic energy into particle kinetic energy and heat. It is the first mission built
+        to resolve the electron diffusion region at its own scale.
+    </p>
+    """, unsafe_allow_html=True)
+
+    figures = [
+        ("4", "", "Spacecraft in a tetrahedral formation"),
+        ("10", "km", "Minimum separation, electron scale"),
+        ("30", "ms", "Electron moments, FPI burst"),
+        ("25", "", "Sensors, 11 instruments per spacecraft"),
+    ]
+    for col, (value, unit, label) in zip(st.columns(4), figures):
+        unit_html = f'<span class="unit">{unit}</span>' if unit else ""
+        col.markdown(
+            f'<div class="mission-figure"><div class="value">{value}{unit_html}</div>'
+            f'<div class="label">{label}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("<div style='height:16px'></div>", unsafe_allow_html=True)
+
     col_specs, col_obj = st.columns(2)
 
     with col_specs:
         st.markdown("""
-        <div class="specs-box">
-            <h4>🛰️ Mission Specifications</h4>
+        <div class="mission-section">
+            <h4>Mission specifications</h4>
             <ul>
-                <li><strong>Orbit:</strong> Highly elliptical Earth orbit (Day-side & Night-side).</li>
-                <li><strong>Formation:</strong> Adjustable tetrahedron (10km - 400km) to resolve 3D structure.</li>
-                <li><strong>Spin:</strong> 3 RPM spin-stabilized.</li>
-                <li><strong>Goal:</strong> Unveil the microphysics of reconnection (decoupling, acceleration).</li>
+                <li><strong>Orbit</strong> Highly elliptical Earth orbit, dayside and nightside phases</li>
+                <li><strong>Formation</strong> Adjustable tetrahedron, 10 to 400 km, to resolve 3D structure</li>
+                <li><strong>Spin</strong> Spin-stabilized at 3 rpm</li>
+                <li><strong>Goal</strong> The microphysics of reconnection: decoupling and acceleration</li>
             </ul>
         </div>
         """, unsafe_allow_html=True)
-        # Context Image
-        st.image("assets/mms_formation.jpg", caption="MMS Formation (NASA SVS)", use_container_width=True)
+        st.image("assets/mms_formation.jpg", caption="MMS formation (NASA SVS)", width="stretch")
 
     with col_obj:
         st.markdown("""
-        <div class="science-objectives">
-            <h4>🔬 Scientific Objectives</h4>
+        <div class="mission-section">
+            <h4>Science objectives</h4>
             <ul>
-                <li><strong>Reconnection Physics:</strong> What determines when it starts/stops? How does field lines break and reconnect?</li>
-                <li><strong>Particle Acceleration:</strong> How are particles heated and accelerated to high energies?</li>
-                <li><strong>Turbulence:</strong> What is the role of turbulence in the reconnection process?</li>
-                <li><strong>Diffusion Region:</strong> Resolve the structure of the Electron Diffusion Region (EDR).</li>
+                <li><strong>Reconnection physics</strong> What starts and stops it, and how field lines break and reconnect</li>
+                <li><strong>Particle acceleration</strong> How particles are heated and accelerated to high energies</li>
+                <li><strong>Turbulence</strong> The role of turbulence in the reconnection process</li>
+                <li><strong>Diffusion region</strong> The structure of the electron diffusion region (EDR)</li>
+            </ul>
+        </div>
+        <div class="mission-section">
+            <h4>Instrument suite</h4>
+            <ul>
+                <li><strong>Fields</strong> <span class="mono">1000 Hz</span> · FGM magnetic, EDP electric, SCM waves, EDI</li>
+                <li><strong>Plasma</strong> FPI DES/DIS at <span class="mono">30/150 ms</span>, HPCA ion composition (H⁺, He⁺, O⁺)</li>
+                <li><strong>Energetic particles</strong> FEEPS electrons, EIS ions</li>
             </ul>
         </div>
         """, unsafe_allow_html=True)
-        st.markdown("""
-        <div class="specs-box" style="margin-top: 16px;">
-            <h4>📡 Instrument Suite</h4>
-             <ul>
-                <li><strong>Fields (1000 Hz):</strong> FGM (Magnetic), EDP (Electric), SCM (Waves), EDI (E-Field/B-Field).</li>
-                <li><strong>Plasma (FPI/HPCA):</strong> DES/DIS (30ms/150ms res), Ion Composition (H+, He+, O+).</li>
-                <li><strong>Energetic Particles:</strong> FEEPS (Electrons), EIS (Ions).</li>
-            </ul>
-        </div>
-        """, unsafe_allow_html=True)
-        # Instrument Layout Image (Moved here)
-        st.image("assets/mms_spacecraft.jpg", caption="MMS Spacecraft Instrument Layout", use_container_width=True)
+        st.image("assets/mms_spacecraft.jpg", caption="MMS spacecraft instrument layout", width="stretch")
 
-    
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # Recent Discoveries (2023-2026)
+    # Each entry is a peer-reviewed MMS result; links resolve via DOI.
     st.markdown("""
-    <div class="specs-box" style="margin-top: 0px;">
-        <h4>🚀 Recent Discoveries (2023-2026)</h4>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
-            <div>
-                <ul>
-                    <li><strong>Reconnection Electric Fields (2023):</strong> Direct measurement of the non-ideal electric field terms driving magnetic flux transport, validating kinetic theory.</li>
-                    <li><strong>Magnetosheath Turbulence (2024):</strong> Identification of "electron-only" reconnection events in highly turbulent magnetosheath plasma.</li>
-                </ul>
-            </div>
-            <div>
-                <ul>
-                    <li><strong>Cold Ion Effects (2025):</strong> New evidence that cold plasma of ionospheric origin significantly alters the reconnection rate at the magnetopause.</li>
-                    <li><strong>Machine Learning Catalogs:</strong> Automated detection of over 5000+ EDR candidates now enabling statistical studies of diffusion region structure.</li>
-                </ul>
-            </div>
-        </div>
+    <div class="mission-section" style="margin-top:16px">
+        <h4>Selected MMS results</h4>
+        <ul class="grid-2">
+            <li><strong>Electron-only reconnection</strong> Reconnection in the turbulent magnetosheath without ion coupling, with super-Alfvénic electron jets.
+                <a href="https://doi.org/10.1038/s41586-018-0091-5" target="_blank">Phan et al. 2018, Nature</a></li>
+            <li><strong>Turbulence-driven reconnection</strong> 256 reconnection events in 60 magnetosheath turbulence intervals; electron-only events dominate when the correlation length is ≲ 20 d<sub>i</sub>.
+                <a href="https://doi.org/10.1063/5.0071106" target="_blank">Stawarz et al. 2022, Phys. Plasmas</a></li>
+            <li><strong>Cold ions at the magnetopause</strong> Cold ions of ionospheric origin reduce the Hall current and Hall electric field in magnetopause reconnection.
+                <a href="https://doi.org/10.1029/2018GL079051" target="_blank">Toledo-Redondo et al. 2018, GRL</a></li>
+            <li><strong>Anomalous electric field in the EDR</strong> In 13 magnetotail EDRs, electromagnetic anomalous viscosity supplies up to ~20% of the reconnection electric field, typically under 5%.
+                <a href="https://doi.org/10.1038/s41467-025-65535-z" target="_blank">Zhong et al. 2025, Nat. Commun.</a></li>
+            <li><strong>Machine-learning EDR search</strong> A neural network trained on 32 known dayside EDRs found 18 new candidates in phase 1a data.
+                <a href="https://doi.org/10.1029/2020EA001530" target="_blank">Lenouvel et al. 2021, Earth Space Sci.</a></li>
+            <li><strong>Flux ropes in the magnetotail</strong> Automated survey of 2017 to 2022: 181 ion-scale flux ropes and 263 magnetic loops, sized near the ion gyroradius.
+                <a href="https://doi.org/10.1029/2023JA032231" target="_blank">Smith et al. 2024, JGR</a></li>
+        </ul>
     </div>
     """, unsafe_allow_html=True)
 
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # Close button
-    if st.button("Close", use_container_width=True, type="primary"):
+    if st.button("Close", width="stretch"):
         st.rerun()
 
 
 
 # ============================================================================
-# Liquid Glass Landing Page (Full HTML/CSS)
-# ============================================================================
-
-LANDING_PAGE_HTML = """
-<!DOCTYPE html>
-<html>
-<head>
-<link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-<style>
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-}
-
-body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: #12121b;
-    min-height: 100vh;
-    color: #e4e4ed;
-    padding: 40px 30px;
-}
-
-.hero {
-    text-align: center;
-    padding: 20px 0 40px 0;
-}
-
-.hero-title {
-    font-size: clamp(2.2rem, 5vw, 3.5rem);
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    background: linear-gradient(135deg, #ffffff 0%, #c4b5fd 40%, #a78bfa 70%, #7c3aed 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    margin-bottom: 14px;
-    line-height: 1.1;
-}
-
-.hero-subtitle {
-    font-size: clamp(0.95rem, 1.8vw, 1.25rem);
-    font-weight: 400;
-    color: rgba(228, 228, 237, 0.45);
-    letter-spacing: 0.01em;
-    max-width: 560px;
-    margin: 0 auto;
-}
-
-.divider {
-    height: 1px;
-    background: rgba(255, 255, 255, 0.04);
-    margin: 28px auto;
-    max-width: 800px;
-}
-
-.grid-container {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    gap: 16px;
-    max-width: 1300px;
-    margin: 0 auto;
-    padding: 0 10px;
-}
-
-.glass-card {
-    background: #1e1e34;
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    border-radius: 20px;
-    padding: 28px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    cursor: default;
-}
-
-.glass-card:hover {
-    transform: translateY(-4px);
-    border-color: rgba(124, 58, 237, 0.25);
-    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.35), 0 0 30px -10px rgba(124, 58, 237, 0.15);
-}
-
-.card-title {
-    font-size: 1.15rem;
-    font-weight: 600;
-    color: #ffffff;
-    margin-bottom: 10px;
-    letter-spacing: -0.01em;
-}
-
-.card-body {
-    font-size: 0.9rem;
-    line-height: 1.65;
-    color: rgba(228, 228, 237, 0.5);
-}
-
-.card-body strong {
-    color: #a78bfa;
-    font-weight: 500;
-}
-
-.info-box {
-    max-width: 800px;
-    margin: 0 auto 20px auto;
-    background: #1e1e34;
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    border-radius: 18px;
-    padding: 24px 28px;
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.15);
-}
-
-.info-title {
-    font-size: 1.05rem;
-    font-weight: 600;
-    color: #ffffff;
-    margin-bottom: 14px;
-    letter-spacing: -0.01em;
-}
-
-.info-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-}
-
-.info-list li {
-    position: relative;
-    padding-left: 18px;
-    margin-bottom: 9px;
-    font-size: 0.9rem;
-    line-height: 1.6;
-    color: rgba(228, 228, 237, 0.55);
-}
-
-.info-list li::before {
-    content: '▸';
-    position: absolute;
-    left: 0;
-    color: #7c3aed;
-}
-
-.info-list li:last-child {
-    margin-bottom: 0;
-}
-
-.info-list a {
-    color: #a78bfa;
-    text-decoration: none;
-    transition: color 0.2s ease;
-}
-
-.info-list a:hover {
-    color: #c4b5fd;
-    text-decoration: underline;
-}
-
-.info-list strong {
-    color: rgba(196, 181, 253, 0.85);
-    font-weight: 500;
-}
-
-.glass-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 46px;
-    height: 46px;
-    background: rgba(124, 58, 237, 0.1);
-    border: 1px solid rgba(124, 58, 237, 0.15);
-    border-radius: 14px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    margin-bottom: 14px;
-}
-
-.glass-icon:hover {
-    transform: translateY(-2px) scale(1.05);
-    border-color: rgba(124, 58, 237, 0.3);
-    box-shadow: 0 6px 18px rgba(124, 58, 237, 0.15);
-}
-
-.glass-icon .material-icons {
-    font-size: 24px;
-    color: #a78bfa;
-}
-
-.footer {
-    text-align: center;
-    padding: 40px 20px 20px 20px;
-    color: rgba(228, 228, 237, 0.25);
-    font-size: 0.9rem;
-    letter-spacing: 0.02em;
-}
-</style>
-</head>
-<body>
-
-<div class="hero">
-    <div class="hero-title">MMS Turbulence Analysis Suite</div>
-    <div class="hero-subtitle">Kinetic scale time series processing for space plasma physics</div>
-</div>
-
-<div class="divider"></div>
-
-<div class="info-box">
-    <div class="info-title">What this app does</div>
-    <ul class="info-list">
-        <li>Load magnetic field and plasma time series from NASA's <a href="https://mms.gsfc.nasa.gov" target="_blank">Magnetospheric Multiscale (MMS)</a> mission via CDAWeb</li>
-        <li>Compute <strong>Welch Power Spectral Densities</strong> with configurable windowing, segment overlap, and detrending options</li>
-        <li>Fit and compare <strong>inertial- and kinetic-range spectral indices</strong> against reference slopes (Kolmogorov −5/3, kinetic-range −2.8, etc.)</li>
-    </ul>
-</div>
-
-<div class="divider"></div>
-
-<div class="grid-container">
-    <div class="glass-card">
-        <div class="card-title">Spectral Analysis</div>
-        <div class="card-body">
-            <strong>Welch PSD</strong> estimation with configurable windowing. 
-            Spectral indices <strong>α</strong> analysis across inertial and kinetic ranges.
-            Reference slopes for Kolmogorov and kinetic turbulence.
-        </div>
-    </div>
-    
-    <div class="glass-card">
-        <div class="card-title">Stochastic Dynamics</div>
-        <div class="card-body">
-            <strong>PDFs & Moments</strong> computation for statistical characterization.
-            Quantification of non-Gaussianity via Kurtosis <strong>κ</strong> and Skewness <strong>S</strong>.
-        </div>
-    </div>
-    
-    <div class="glass-card">
-        <div class="card-title">Dissipation Proxies</div>
-        <div class="card-body">
-            <strong>J·E'</strong> analysis for energy conversion rates.
-            Detection of EDR/IDR signatures, Hall fields, and reconnection events.
-        </div>
-    </div>
-    
-    <div class="glass-card">
-        <div class="card-title">Coherent Structures</div>
-        <div class="card-body">
-            <strong>PVI Method</strong> (Partial Variance of Increments) for discontinuity detection.
-            Identification of current sheets, flux ropes, and dipolarization fronts.
-        </div>
-    </div>
-    
-    <div class="glass-card">
-        <div class="card-title">Wave Modes</div>
-        <div class="card-body">
-            <strong>Compressibility</strong> and magnetic helicity analysis.
-            Ratio δB⊥/δB∥ for mode classification. Kinetic Alfvén Waves (KAW) signatures.
-        </div>
-    </div>
-    
-    <div class="glass-card">
-        <div class="card-title">Signal Integrity</div>
-        <div class="card-body">
-            <strong>Stationarity tests</strong> (ADF) for time series validation.
-            Outlier despiking algorithms and linear interpolation for data gaps.
-        </div>
-    </div>
-</div>
-
-<div class="divider"></div>
-
-<div class="footer">Select a dataset from the sidebar to begin</div>
-
-</body>
-</html>
-"""
-
-
-# ============================================================================
 # Cached Functions
 # ============================================================================
+
+def _stats_table_html(stats, n_nan: int) -> str:
+    """Statistics as a two-column table: labels left, mono figures right."""
+    rows = [
+        ("Mean", f"{stats.mean:.4g}"),
+        ("Median", f"{stats.median:.4g}"),
+        ("Std dev", f"{stats.std:.4g}"),
+        ("Variance", f"{stats.variance:.4g}"),
+        ("Skewness", f"{stats.skewness:.3f}"),
+        ("Excess kurtosis", f"{stats.kurtosis:.3f}"),
+        ("Flatness", f"{stats.kurtosis + 3:.3f}"),
+        ("Min", f"{stats.min_val:.4g}"),
+        ("Max", f"{stats.max_val:.4g}"),
+        ("Samples", f"{stats.n_samples:,}"),
+        ("NaN", f"{n_nan:,}"),
+    ]
+    body = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in rows)
+    return f"<table class='lab-stats'>{body}</table>"
+
 
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=64)
 def cached_psd(data, time_data, fs_override: float = 0.0):
@@ -574,408 +214,10 @@ def cached_psd(data, time_data, fs_override: float = 0.0):
     fs = fs_override if fs_override and fs_override > 0 else None
     return compute_psd_welch(data_arr, time_arr, fs_override=fs)
 
-@st.cache_data(show_spinner=False, ttl=3600, max_entries=64)
-def cached_pdf(data, n_bins):
-    return compute_pdf(np.asarray(data), n_bins=n_bins)
-
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=128)
 def cached_stats(data):
     return compute_statistics(np.asarray(data))
 
-@st.cache_data
-def cached_metadata(raw_name: str, units: str = '') -> dict:
-    meta = get_variable_metadata(raw_name, units)
-    return {
-        'raw_name': meta.raw_name,
-        'label': meta.label,
-        'short_label': meta.short_label,
-        'category': meta.category,
-        'components': meta.components,
-        'units': meta.units,
-        'psd_units': meta.psd_units
-    }
-
-
-# ============================================================================
-# Multi-Dataset Analysis (FGM or FPI with DIS/DES)
-# ============================================================================
-
-def render_multi_dataset_analysis(datasets: dict, info: dict):
-    """
-    Render analysis for multiple datasets (FGM single plot or FPI dual plots).
-    
-    Args:
-        datasets: Dict with keys like 'FGM', 'DIS', 'DES' mapping to DataFrames
-        info: Download info dict with probe, coord, instrument, etc.
-    """
-    from plots import plot_magnetic_field, plot_velocity_field, PLOTLY_CONFIG
-    
-    st.sidebar.markdown("##### Analysis Mode")
-    mode = st.sidebar.radio("", ["Time Series", "Spectral"], label_visibility="collapsed", key="multi_mode")
-    
-    probe = info.get('probe', '?')
-    coord = info.get('coord', 'GSE').upper()
-    instrument = info.get('instrument', 'FGM')
-    
-    if mode == "Time Series":
-        with st.sidebar.expander("Settings", expanded=True):
-            sub = st.checkbox("Subsample", value=True, key="multi_sub")
-            pts = st.slider("Points", 1000, 50000, 15000, key="multi_pts") if sub else 999999
-        
-        # Iterate through each dataset
-        for key, df in datasets.items():
-            # Skip CDFLoader objects
-            if hasattr(df, 'get_time_data') and not hasattr(df, 'columns'):
-                continue
-            if df is None or (hasattr(df, 'empty') and df.empty):
-                continue
-            
-            # Generate dynamic title
-            start_dt = df.index[0]
-            end_dt = df.index[-1]
-            
-            if start_dt.date() == end_dt.date():
-                date_str = start_dt.strftime('%d %B %Y')
-                time_range = f"{start_dt.strftime('%H:%M:%S')} – {end_dt.strftime('%H:%M:%S')}"
-            else:
-                date_str = f"{start_dt.strftime('%d %b %Y %H:%M')} – {end_dt.strftime('%d %b %Y %H:%M')}"
-                time_range = ""
-            
-            # Subsample
-            if sub:
-                plot_df = _subsample_df(df, pts)
-            else:
-                plot_df = df
-            
-            # Determine plot type based on dataset key
-            if key == 'FGM':
-                # Magnetic field
-                if time_range:
-                    title = f"MMS {probe} | B | {coord} | {date_str} | {time_range}"
-                else:
-                    title = f"MMS {probe} | B | {coord} | {date_str}"
-                fig = plot_magnetic_field(plot_df, title=title, height=550)
-            elif key == 'DES':
-                # Electron velocity
-                if time_range:
-                    title = f"MMS {probe} | Electron Bulk Velocity | {coord} | {date_str} | {time_range}"
-                else:
-                    title = f"MMS {probe} | V<sub>e</sub> | {coord} | {date_str}"
-                fig = plot_velocity_field(plot_df, title=title, species='electron', height=450)
-            elif key == 'DIS':
-                # Ion velocity
-                if time_range:
-                    title = f"MMS {probe} | Ion Bulk Velocity | {coord} | {date_str} | {time_range}"
-                else:
-                    title = f"MMS {probe} | V<sub>i</sub> | {coord} | {date_str}"
-                fig = plot_velocity_field(plot_df, title=title, species='ion', height=450)
-            else:
-                # Unknown - skip or use generic
-                continue
-            
-            st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
-            
-            # Data summary caption
-            if len(df) > 1:
-                try:
-                    sampling_hz = 1 / (df.index[1] - df.index[0]).total_seconds()
-                    st.caption(f"{key}: {len(plot_df):,} of {len(df):,} points | {sampling_hz:.1f} Hz")
-                except:
-                    st.caption(f"{key}: {len(plot_df):,} of {len(df):,} points")
-    
-    else:
-        # Spectral analysis - let user pick which dataset
-        st.markdown("### Spectral Analysis")
-        
-        dataset_keys = list(datasets.keys())
-        selected_key = st.sidebar.selectbox("Dataset", dataset_keys, key="spectral_dataset")
-        
-        df = datasets[selected_key]
-        columns = list(df.columns)
-        
-        with st.sidebar.expander("Variable", expanded=True):
-            selected_col = st.selectbox("Column", columns, key="spectral_col")
-        
-        data = df[selected_col].values
-        
-        with st.sidebar.expander("Method", expanded=True):
-            method = st.radio("", ["PSD", "PDF", "Summary"], horizontal=True, label_visibility="collapsed", key="spectral_method")
-        
-        # Show metrics
-        cols = st.columns(3)
-        cols[0].metric("Dataset", selected_key)
-        cols[1].metric("Samples", f"{len(data):,}")
-        cols[2].metric("NaN", f"{np.isnan(data).sum():,}")
-        st.divider()
-        
-        clean_data = data[~np.isnan(data)]
-        time_data = df.index.values.astype('datetime64[ns]')
-        
-        if method == "PSD":
-            st.markdown(f"#### PSD: {selected_key} {selected_col}")
-            try:
-                with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
-                    psd = cached_psd(data, time_data)
-                
-                # Frequency range for custom fit
-                f_pos = psd.frequencies[psd.frequencies > 0]
-                if len(f_pos) > 0:
-                    f_min_data, f_max_data = float(f_pos.min()), float(f_pos.max())
-                    
-                    st.markdown("##### Custom Spectral Fit")
-                    st.caption("Select frequency range to fit your own spectral index (red line)")
-                    
-                    # Calculate safe default values - use 25% and 75% of log range
-                    log_f_min = np.log10(f_min_data)
-                    log_f_max = np.log10(f_max_data)
-                    log_range = log_f_max - log_f_min
-                    default_f_min = float(10 ** (log_f_min + log_range * 0.25))
-                    default_f_max = float(10 ** (log_f_min + log_range * 0.75))
-                    # Final clamp to ensure within bounds
-                    default_f_min = max(f_min_data, min(default_f_min, f_max_data))
-                    default_f_max = max(f_min_data, min(default_f_max, f_max_data))
-                    if default_f_min >= default_f_max:
-                        default_f_min = f_min_data
-                        default_f_max = f_max_data
-                    
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        fit_f_min = st.slider(
-                            "f_min [Hz]", 
-                            min_value=0.0, 
-                            max_value=f_max_data,
-                            value=default_f_min,
-                            format="%.2e",
-                            key="psd_fit_fmin_1"
-                        )
-                    with col2:
-                        fit_f_max = st.slider(
-                            "f_max [Hz]", 
-                            min_value=0.0, 
-                            max_value=f_max_data,
-                            value=default_f_max,
-                            format="%.2e",
-                            key="psd_fit_fmax_1"
-                        )
-                    
-                    # Ensure f_min < f_max
-                    if fit_f_min >= fit_f_max:
-                        st.warning("f_min must be less than f_max")
-                        user_fit_range = None
-                    else:
-                        user_fit_range = (fit_f_min, fit_f_max)
-                else:
-                    user_fit_range = None
-                
-                fig, fitted_slope = create_psd_plot(
-                    psd.frequencies, psd.power, 
-                    title=f"PSD: {selected_key} {selected_col}",
-                    psd_units=r"nT²/Hz" if 'B' in selected_col else "km²/s²/Hz",
-                    user_fit_range=user_fit_range
-                )
-                st.plotly_chart(fig, use_container_width=True)
-                
-                # Display fitted slope
-                if fitted_slope is not None:
-                    st.success(f"**Fitted Spectral Index:** α = {fitted_slope:.3f}")
-                
-                st.caption(f"Sampling: {psd.sampling_frequency:.2f} Hz | Segments: {psd.nperseg}")
-            except Exception as e:
-                st.error(str(e))
-        
-        elif method == "PDF":
-            st.markdown(f"#### PDF: {selected_key} {selected_col}")
-            c1, c2 = st.columns([3, 1])
-            bins = c1.slider("Bins", 20, 200, 50, key="spectral_bins")
-            logy = c2.checkbox("Log Y", key="spectral_logy")
-            
-            try:
-                with _timed("PDF compute", st.session_state.get("perf_telemetry", False)):
-                    pdf = cached_pdf(clean_data, bins)
-                units = "nT" if 'B' in selected_col else "km/s"
-                fig = create_pdf_plot(pdf.bin_centers, pdf.density, xlabel=f"{selected_col} ({units})", log_y=logy)
-                st.plotly_chart(fig, use_container_width=True)
-            except Exception as e:
-                st.error(str(e))
-        
-        else:
-            st.markdown(f"#### Summary: {selected_key} {selected_col}")
-            try:
-                with _timed("Stats compute", st.session_state.get("perf_telemetry", False)):
-                    stats = cached_stats(clean_data)
-                for n, v in create_stats_display(stats).items():
-                    st.text(f"{n}: {v}")
-            except Exception as e:
-                st.error(str(e))
-
-
-# ============================================================================
-# DataFrame Analysis (legacy single DataFrame support)
-# ============================================================================
-
-def render_dataframe_analysis(df, time_data):
-
-    """Render analysis UI for DataFrame-based data (from PySPEDAS)."""
-    
-    st.sidebar.markdown("##### Analysis Mode")
-    mode = st.sidebar.radio("", ["Time Series", "Spectral"], label_visibility="collapsed", key="df_mode")
-    
-    columns = list(df.columns)
-    
-    if mode == "Time Series":
-        # Get metadata from session state for dynamic title
-        info = st.session_state.get('download_info', {})
-        probe = info.get('probe', '?')
-        coord = info.get('coord', 'GSE').upper()
-        
-        # Generate dynamic publication-style title (handles multi-day intervals)
-        if len(df) > 0:
-            start_dt = df.index[0]
-            end_dt = df.index[-1]
-            
-            # Check if same day or multi-day interval
-            if start_dt.date() == end_dt.date():
-                # Same day: "MMS 1 | B | GSE | 11 January 2024 | 12:00:00 – 12:30:00"
-                date_str = start_dt.strftime('%d %B %Y')
-                time_range = f"{start_dt.strftime('%H:%M:%S')} – {end_dt.strftime('%H:%M:%S')}"
-                title = f"MMS {probe} | B | {coord} | {date_str} | {time_range}"
-            else:
-                # Multi-day: "MMS 1 | B | GSE | 13 Mar 2021 23:00 – 14 Mar 2021 05:00"
-                start_str = start_dt.strftime('%d %b %Y %H:%M')
-                end_str = end_dt.strftime('%d %b %Y %H:%M')
-                title = f"MMS {probe} | B | {coord} | {start_str} – {end_str}"
-        else:
-            title = "Magnetic Field Time Series"
-        
-        with st.sidebar.expander("Settings", expanded=True):
-            sub = st.checkbox("Subsample", value=True, key="df_sub")
-            pts = st.slider("Points", 1000, 50000, 15000, key="df_pts") if sub else len(df)
-        
-        # Subsample if needed
-        if sub and len(df) > pts:
-            step = len(df) // pts
-            plot_df = df.iloc[::step]
-            is_subsampled = True
-        else:
-            plot_df = df
-            is_subsampled = False
-        
-        # Import the publication-quality plotter and config
-        from plots import plot_magnetic_field, PLOTLY_CONFIG
-        
-        # Create unified magnetic field plot with white background
-        fig = plot_magnetic_field(plot_df, title=title, height=580)
-        
-        # Render plot (using HTML labels in plots.py for reliable rendering)
-        st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
-        
-        # Show data summary
-        if len(df) > 1:
-            sampling_hz = 1 / (df.index[1] - df.index[0]).total_seconds()
-            st.caption(f"Displaying {len(plot_df):,} of {len(df):,} points | Original sampling: {sampling_hz:.1f} Hz")
-        
-        # Subsample info notice (icon only in parameter, not in text)
-        if is_subsampled:
-            st.info(
-                "**Note:** To maintain performance, large datasets are subsampled. "
-                "Adjust the **Points** slider in Settings (sidebar) to show more detail. "
-                "Use the camera icon in the plot toolbar to export a high-resolution PNG.",
-                icon=""
-            )
-
-
-
-    
-    else:
-        st.markdown("### Spectral Analysis")
-        
-        with st.sidebar.expander("Variable", expanded=True):
-            selected_col = st.selectbox("Column", columns, key="df_col")
-        
-        data = df[selected_col].values
-        
-        with st.sidebar.expander("Method", expanded=True):
-            method = st.radio("", ["PSD", "PDF", "Summary"], horizontal=True, label_visibility="collapsed", key="df_method")
-        
-        cols = st.columns(3)
-        cols[0].metric("Variable", selected_col)
-        cols[1].metric("Samples", f"{len(data):,}")
-        cols[2].metric("NaN", f"{np.isnan(data).sum():,}")
-        st.divider()
-        
-        # Clean data
-        clean_data = data[~np.isnan(data)]
-        
-        if method == "PSD":
-            st.markdown(f"#### PSD: {selected_col}")
-            try:
-                with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
-                    psd = cached_psd(data, time_data)
-                fig, _ = create_psd_plot(psd.frequencies, psd.power, title=f"PSD: {selected_col}",
-                                      psd_units=r"$\mathrm{nT}^2/\mathrm{Hz}$")
-                st.plotly_chart(fig, use_container_width=True)
-                st.caption(f"Sampling: {psd.sampling_frequency:.2f} Hz | Segments: {psd.nperseg}")
-            except Exception as e:
-                st.error(str(e))
-        
-        elif method == "PDF":
-            st.markdown(f"#### PDF: {selected_col}")
-            c1, c2 = st.columns([3, 1])
-            bins = c1.slider("Bins", 20, 200, 50, key="df_bins")
-            logy = c2.checkbox("Log Y", key="df_logy")
-            
-            cp, cs = st.columns([2, 1])
-            with cp:
-                try:
-                    with _timed("PDF compute", st.session_state.get("perf_telemetry", False)):
-                        pdf = cached_pdf(clean_data, bins)
-                    fig = create_pdf_plot(pdf.bin_centers, pdf.density, xlabel=f"{selected_col} (nT)", log_y=logy)
-                    st.plotly_chart(fig, use_container_width=True)
-                except Exception as e:
-                    st.error(str(e))
-            with cs:
-                st.markdown("##### Statistics")
-                try:
-                    with _timed("Stats compute", st.session_state.get("perf_telemetry", False)):
-                        stats = cached_stats(clean_data)
-                    for n, v in create_stats_display(stats).items():
-                        st.metric(n, v)
-                except Exception as e:
-                    st.error(str(e))
-        
-
-        else:
-            st.markdown(f"#### Summary: {selected_col}")
-            step = max(1, len(time_data) // 8000)
-            
-            # Construct temp DF for the unified plotter
-            plot_df = df[[selected_col]].iloc[::step]
-            meta = {'label': selected_col, 'unit': '(nT)', 'type': 'scalar'}
-            
-            fig = plot_time_series(plot_df, meta, title=selected_col)
-            st.plotly_chart(fig, use_container_width=True)
-            
-            c1, c2 = st.columns(2)
-
-            with c1:
-                st.markdown("##### Statistics")
-                try:
-                    with _timed("Stats compute", st.session_state.get("perf_telemetry", False)):
-                        stats = cached_stats(clean_data)
-                    for n, v in list(create_stats_display(stats).items())[:6]:
-                        st.text(f"{n}: {v}")
-                except Exception as e:
-                    st.error(str(e))
-            with c2:
-                st.markdown("##### PSD")
-                try:
-                    with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
-                        psd = cached_psd(data, time_data)
-                    fig, _ = create_psd_plot(psd.frequencies, psd.power, 
-                                          psd_units=r"$\mathrm{nT}^2/\mathrm{Hz}$", height=350)
-                    st.plotly_chart(fig, use_container_width=True)
-                except Exception as e:
-                    st.error(str(e))
 
 
 # ============================================================================
@@ -1033,7 +275,8 @@ INSTRUMENT_CONFIG = {
         "types": ["DIS-MOMS", "DES-MOMS", "DIS-MOMSAUX", "DES-MOMSAUX", 
                   "DIS-DIST", "DES-DIST", "DIS-PARTMOMS", "DES-PARTMOMS"],
         "has_coord": True,
-        "coords": ["GSM", "GSE", "LMN"]
+        # FPI L2 moments carry bulk velocity in GSE and DBCS only
+        "coords": ["GSE", "DBCS"]
     },
     "scm": {
         "rates": ["SRVY", "BRST", "FAST", "SLOW"],
@@ -1092,16 +335,15 @@ def render_data_loader():
     # Restructured Intro Section
     st.info(
         """
-        **Application Capabilities**
-        *   **Multi-Instrument Analysis:** Load and visualize data from MMS instruments (FGM, FPI, SCM, etc.).
-        *   **Spectral Analysis:** Compute Power Spectral Density (PSD) with advanced dual-slope fitting (Inertial/Kinetic ranges).
-        *   **Orbit Visualization:** 2D projections of spacecraft trajectories (MMS1-4) in various coordinate systems.
-        *   **Space Physics Tools:** Analyze turbulence, spectral indices, and plasma parameters in a unified interface.
-        """, icon="🌌"
+        *   **Multi-instrument data** Load and plot MMS time series (FGM, FPI, SCM and more) from NASA CDAWeb, the MMS Science Data Center or your own CDF files
+        *   **Spectral analysis** Power spectral density with dual-slope fits across the inertial and kinetic ranges
+        *   **Orbits** 2D projections of the MMS1 to MMS4 trajectories in several coordinate systems
+        *   **Turbulence statistics** PDFs, moments and PVI for intermittency and coherent structures
+        """
     )
 
-    st.markdown("### Data Configuration")
-    st.caption("Select your data source and configure the download parameters.")
+    st.markdown("### Data configuration")
+    st.caption("Choose a data source and the download parameters")
     
     # "What this app does" info box
 
@@ -1110,15 +352,15 @@ def render_data_loader():
     
     # Data source selection
     data_source = st.radio(
-        "Data Source",
-        ["Download from NASA CDAWeb", "Upload own .CDF files"],
+        "Data source",
+        ["Download from NASA archives", "Upload own .CDF files"],
         horizontal=True,
         label_visibility="collapsed"
     )
     
     st.divider()
     
-    if data_source == "Download from NASA CDAWeb":
+    if data_source == "Download from NASA archives":
         render_nasa_download_form()
     else:
         render_upload_form()
@@ -1127,10 +369,10 @@ def render_data_loader():
     st.markdown("---")
     st.markdown(
         """
-        <div style="text-align: center; opacity: 0.7; font-size: 0.85em; padding: 20px 0;">
-            <strong>Acknowledgments:</strong> This work relies on efforts of the entire MMS mission team, 
+        <div style="text-align: center; color: #85858b; font-size: 0.8125rem; line-height: 1.5; padding: 16px 0;">
+            Acknowledgments. This work relies on efforts of the entire MMS mission team, 
             including development, science operations, and the Science Data Center at the University of Colorado.<br>
-            <a href="http://doi.org/10.1007/s11214-015-0164-9" target="_blank" style="color: #a78bfa;">
+            <a href="http://doi.org/10.1007/s11214-015-0164-9" target="_blank">
                 J.L. Burch et al., Space Sci Rev (2016) — Mission Overview
             </a>
         </div>
@@ -1156,11 +398,11 @@ def render_nasa_download_form():
         return
     
     # Analysis Type Selection
-    st.markdown("### Analysis Type")
+    st.markdown("### Analysis type")
     try:
         # Try new segmented control (Streamlit 1.39+)
         analysis_type = st.segmented_control(
-            "Select Operation Mode",
+            "Mode",
             ["Time Series Analysis", "Orbit Plots"],
             selection_mode="single",
             default="Time Series Analysis"
@@ -1169,7 +411,7 @@ def render_nasa_download_form():
     except AttributeError:
         # Fallback
         analysis_type = st.radio(
-            "Select Operation Mode",
+            "Mode",
             ["Time Series Analysis", "Orbit Plots"],
             horizontal=True,
             label_visibility="collapsed"
@@ -1177,10 +419,10 @@ def render_nasa_download_form():
 
     # Instrument selection (Only for Time Series)
     if analysis_type == "Time Series Analysis":
-        st.markdown("### Instrument Selection")
+        st.markdown("### Instrument")
         
         instrument_name = st.selectbox(
-            "Select MMS Instrument",
+            "MMS instrument",
             list(MMS_INSTRUMENTS.keys()),
             index=0,
             help="FGM: Magnetic field (nT) | FPI: Plasma moments (density, velocity) | SCM: AC magnetic fluctuations | EDP: Electric field"
@@ -1201,14 +443,14 @@ def render_nasa_download_form():
 
     
     # Time Range section
-    st.markdown("### Time Range")
+    st.markdown("### Time range")
     
     # Show full data availability range
     from utils import get_data_time_range, get_mms_dataset_id
     dataset_id = get_mms_dataset_id('1', instrument_key, 'srvy' if instrument_key == 'fgm' else 'fast', 'l2')
     start_avail, end_avail = get_data_time_range(dataset_id)
     if start_avail and end_avail:
-        st.caption(f"▫ Data available from: **{start_avail}** to **{end_avail}**")
+        st.caption(f"Data available `{start_avail}` to `{end_avail}`")
     
     from datetime import date, time, timedelta, datetime
     
@@ -1235,13 +477,13 @@ def render_nasa_download_form():
     
     t1, t2, t3, t4 = st.columns(4)
     with t1:
-        start_date = st.date_input("Start Date", value=default_start, min_value=mms_min_date, max_value=mms_max_date)
+        start_date = st.date_input("Start date", value=default_start, min_value=mms_min_date, max_value=mms_max_date)
     with t2:
-        start_time = st.time_input("Start Time", value=time(12, 0))
+        start_time = st.time_input("Start time", value=time(12, 0))
     with t3:
-        end_date = st.date_input("End Date", value=default_end, min_value=mms_min_date, max_value=mms_max_date)
+        end_date = st.date_input("End date", value=default_end, min_value=mms_min_date, max_value=mms_max_date)
     with t4:
-        end_time = st.time_input("End Time", value=time(12, 30))
+        end_time = st.time_input("End time", value=time(12, 30))
 
     
     
@@ -1288,7 +530,7 @@ def render_nasa_download_form():
                     'scm': "SRVY: 32 Hz | BRST: 8192 Hz (SCB mode)",
                     'edp': "FAST: 32 Hz | BRST: 8192 Hz | SLOW: 8 Hz",
                 }.get(instrument_key, "Sampling rate mode")
-                data_rate_display = st.selectbox("Data Rate", rates, index=0, help=rate_help)
+                data_rate_display = st.selectbox("Data rate", rates, index=0, help=rate_help)
                 data_rate = data_rate_display.lower()
             col_idx += 1
         
@@ -1311,7 +553,12 @@ def render_nasa_download_form():
                     'scm': "SCSRVY: Survey AC magnetic field | SCB: Burst waveform | SCHB: High-frequency burst",
                     'edp': "DCE: DC E-field (mV/m) | DCV: Spacecraft potential | ACE: AC E-field | HMFE: High-freq E-field",
                 }.get(instrument_key, "Data product type")
-                datatype_display = st.selectbox("Datatype", types, index=0, help=type_help)
+                # Default to the product that exists at the chosen rate
+                type_idx = 0
+                if instrument_key == 'scm':
+                    wanted = 'SCB' if data_rate == 'brst' else 'SCSRVY'
+                    type_idx = next((i for i, t in enumerate(types) if t.upper() == wanted), 0)
+                datatype_display = st.selectbox("Datatype", types, index=type_idx, help=type_help)
                 datatype = datatype_display.lower()
             col_idx += 1
         
@@ -1327,11 +574,11 @@ def render_nasa_download_form():
 
         
         # Download button
-        if st.button(f"Load {instrument_key.upper()} Data", type="primary", use_container_width=True):
+        if st.button(f"Load {instrument_key.upper()} data", type="primary", width="stretch"):
             
             trange = format_trange(start_date, start_time, end_date, end_time)
             
-            with st.spinner(f"Downloading MMS{probe} {instrument_key.upper()} data from NASA CDAWeb..."):
+            with st.spinner(f"Downloading MMS{probe} {instrument_key.upper()} data"):
                 try:
                     # Import universal loader
                     from downloader import load_mms_universal
@@ -1354,10 +601,15 @@ def render_nasa_download_form():
                         'probe': probe,
                         'data_rate': data_rate if data_rate else '',
                         'level': level if level else '',
-                        'coord': coord.upper() if coord else '',
+                        # SCM, EDP and EDI products are loaded in GSE
+                        'coord': coord.upper() if coord else ('GSE' if instrument_key in ('scm', 'edp', 'edi') else ''),
                         'datatype': datatype if datatype else '',
                         'trange': trange,
-                        'instrument': instrument_key.upper()
+                        'instrument': instrument_key.upper(),
+                        'source': ", ".join(sorted({
+                            getattr(v, 'attrs', {}).get('source') for v in datasets.values()
+                            if getattr(v, 'attrs', {}).get('source')
+                        }))
                     }
                     
                     total_pts = sum(len(v) for v in st.session_state.data.values())
@@ -1365,34 +617,36 @@ def render_nasa_download_form():
                     st.rerun()
                     
                 except Exception as e:
-                    st.error(f"Download failed: {e}")
+                    st.error(f"Download failed. {e}")
+                    if data_rate == 'brst':
+                        st.caption("Burst data exists only for selected intervals. Try survey (SRVY) data or check the burst segments for this day.")
             
         # Disclaimer Note (Time Series)
         st.markdown(
-            "<div style='text-align: center; margin-top: 8px; opacity: 0.7; font-size: 0.85em;'>"
-            "📝 <em>Note: Data will not be saved to your local device unless explicitly exported.</em>"
+            "<div style='text-align: center; margin-top: 8px; font-size: 0.8125rem; color: #85858b;'>"
+            "Data stays in this session until you export it"
             "</div>",
             unsafe_allow_html=True
         )
 
     elif analysis_type == "Orbit Plots":
         # Configuration for Orbits
-        st.markdown("### Orbit Configuration")
+        st.markdown("### Orbit configuration")
         
         c_orb1, c_orb2 = st.columns(2)
         with c_orb1:
             # Uppercase options
-            plane = st.selectbox("Projection Plane", ['XY', 'XZ', 'YZ'], index=0, help="Plane to project the 3D orbit onto.")
+            plane = st.selectbox("Projection plane", ['XY', 'XZ', 'YZ'], index=0, help="Plane to project the 3D orbit onto.")
         with c_orb2:
             # Uppercase options
             coord_sys = st.selectbox("Coordinates", ['GSE', 'GSM', 'SM', 'GEO'], index=0, help="Coordinate system for position data.")
             
         # Default probes as integers (will be handled by wrapper or logic)
-        probes = st.multiselect("Select Probes", [1, 2, 3, 4], default=[1, 2, 3, 4], help="Select which MMS probes to plot.")
+        probes = st.multiselect("Probes", [1, 2, 3, 4], default=[1, 2, 3, 4], help="Select which MMS probes to plot.")
         
         st.markdown("") # Spacer
         
-        if st.button("Generate Orbit Plot", type="primary", use_container_width=True):
+        if st.button("Plot orbits", type="primary", width="stretch"):
             if not probes:
                 st.error("Please select at least one spacecraft.")
             else:
@@ -1415,14 +669,14 @@ def render_nasa_download_form():
                         
                         if fig:
                             st.pyplot(fig)
-                            st.success("Orbit plot generated successfully!")
+                            st.success("Orbit plot ready")
                     except Exception as e:
                         st.error(f"Orbit plot generation failed: {e}")
             
         # Disclaimer Note (Orbit Plots)
         st.markdown(
-            "<div style='text-align: center; margin-top: 8px; opacity: 0.7; font-size: 0.85em;'>"
-            "📝 <em>Note: Data will not be saved to your local device unless explicitly exported.</em>"
+            "<div style='text-align: center; margin-top: 8px; font-size: 0.8125rem; color: #85858b;'>"
+            "Data stays in this session until you export it"
             "</div>",
             unsafe_allow_html=True
         )
@@ -1435,7 +689,7 @@ def render_nasa_download_form():
 def render_upload_form():
     """Render the CDF file upload form."""
     
-    st.markdown("### Upload CDF File")
+    st.markdown("### Upload CDF file")
     
     uploaded_file = st.file_uploader(
         "Drop your .CDF file here",
@@ -1471,11 +725,10 @@ def render_sidebar():
     """Render the sidebar with global controls and analysis navigation."""
     
     with st.sidebar:
-        st.markdown("<div style='margin-top:-0.9rem'></div>", unsafe_allow_html=True)
         # Load new data button (only after data is loaded / sub-pages)
         data_loaded = st.session_state.get('data_loaded', False)
         if data_loaded:
-            if st.button("Load New Data", use_container_width=True):
+            if st.button("Load new data", width="stretch"):
                 st.session_state.data = None
                 st.session_state.data_loaded = False
                 st.session_state.download_info = {}
@@ -1483,10 +736,10 @@ def render_sidebar():
                 st.rerun()
         
         # Mission Info Button - opens modal
-        if st.button("🚀 Mission Info", use_container_width=True, help="Learn about the MMS mission"):
+        if st.button("Mission info", width="stretch", help="About the MMS mission"):
             view_mission_modal()
         
-        st.markdown("### Global Controls")
+        st.markdown("### Display")
         st.checkbox(
             "Performance telemetry",
             value=st.session_state.get("perf_telemetry", False),
@@ -1583,7 +836,7 @@ def render_sidebar():
         )
 
         subsample_pts = st.number_input(
-            "Subsample Points",
+            "Subsample points",
             min_value=min_pts,
             max_value=max_pts,
             value=safe_default,
@@ -1594,12 +847,9 @@ def render_sidebar():
         
         # Explanation text
         st.markdown(
-            "<div style='font-size:0.78rem; padding:6px 10px; "
-            "border:1px solid rgba(255,255,255,0.08); border-radius:8px; "
-            "background: rgba(255,255,255,0.03);'>"
-            "<span style='color:#ef4444; font-size:1.15rem; font-weight:700; margin-right:6px;'>❗</span>"
-            "<strong>Note:</strong> Large datasets are subsampled to maintain performance. "
-            "Increasing this value improves resolution but increases memory usage."
+            "<div class='lab-note'>"
+            "Large datasets are subsampled for display. A higher value gives finer "
+            "resolution and uses more memory."
             "</div>",
             unsafe_allow_html=True
         )
@@ -1623,24 +873,24 @@ def render_sidebar():
                     duration_str = f"{hours}h {minutes}m {seconds}s"
                 else:
                     duration_str = f"{minutes}m {seconds}s"
-                st.info(f"**Duration:** {duration_str}")
+                st.caption(f"Interval length `{duration_str}`")
             except:
                 pass
         
 
         
         # Analysis mode navigation
-        st.markdown("### Analysis Mode")
+        st.markdown("### Analysis mode")
         
         if data_loaded:
             analysis_mode = st.sidebar.radio(
-                "Analysis Mode",
+                "Analysis mode",
                 ["Time Series", "Power Spectral Density", "PDF & Moments", "Partial Variance of Increments (PVI)", "Summary"],
                 label_visibility="collapsed",
                 key="analysis_mode"
             )
         else:
-            st.info("Load data to enable analysis")
+            st.caption("Load data to enable analysis.")
             analysis_mode = None
         
             # no divider here
@@ -1648,7 +898,7 @@ def render_sidebar():
         
         # Data Export section (only when data is loaded)
         if data_loaded and data:
-            st.markdown("### Export Data")
+            st.markdown("### Export data")
             
             dataset_keys = list(data.keys())
             if len(dataset_keys) == 1:
@@ -1658,52 +908,73 @@ def render_sidebar():
                 export_dataset = st.selectbox("Dataset", dataset_keys, key="export_dataset")
             export_format = st.selectbox(
                 "Format", 
-                ["CSV (.csv)", "Text File (.txt)", "CDF (.cdf)"],
+                ["CSV (.csv)", "Text (.txt)", "CDF (.cdf)"],
                 key="export_format"
             )
             
             df = data.get(export_dataset)
             if df is not None and hasattr(df, 'to_csv'):
-                export_df = df.copy()
-                export_df.columns = [col.replace('_', '') for col in export_df.columns]
-                
+                # Files are built only when the button is clicked (callable data),
+                # not on every rerun of the page.
+                def _export_text(sep):
+                    # Rename via a header list instead of copying the frame
+                    header = [str(col).replace('_', '') for col in df.columns]
+                    if big:
+                        # Plain text for millions of rows would need ~600 MB in
+                        # memory; gzip streams and is about 3x smaller.
+                        buf = io.BytesIO()
+                        df.to_csv(buf, sep=sep, index=True, header=header,
+                                  compression={'method': 'gzip', 'compresslevel': 1})
+                        return buf.getvalue()
+                    return df.to_csv(sep=sep, index=True, header=header)
+
+                big = len(df) > 1_000_000
+                gz = ".gz" if big else ""
+                if big and "CDF" not in export_format:
+                    st.caption(f"{len(df):,} rows: exported gzip-compressed")
                 if "CSV" in export_format:
-                    csv_data = export_df.to_csv(index=True)
                     st.download_button(
                         label="Download CSV",
-                        data=csv_data,
-                        file_name=f"mms_{export_dataset.lower()}_data.csv",
-                        mime="text/csv",
-                        use_container_width=True
+                        data=lambda: _export_text(','),
+                        file_name=f"mms_{export_dataset.lower()}_data.csv{gz}",
+                        mime="application/gzip" if big else "text/csv",
+                        width="stretch"
                     )
                 elif "Text" in export_format:
-                    txt_data = export_df.to_csv(sep='\t', index=True)
                     st.download_button(
                         label="Download TXT",
-                        data=txt_data,
-                        file_name=f"mms_{export_dataset.lower()}_data.txt",
-                        mime="text/plain",
-                        use_container_width=True
+                        data=lambda: _export_text('\t'),
+                        file_name=f"mms_{export_dataset.lower()}_data.txt{gz}",
+                        mime="application/gzip" if big else "text/plain",
+                        width="stretch"
                     )
                 else:
-                    # CDF export using PySPEDAS
-                    try:
-                        from downloader import download_cdf_pyspedas
-                        with st.spinner("Preparing CDF export via PySPEDAS..."):
-                            cdf_path, cdf_name = download_cdf_pyspedas(
-                                st.session_state.get("download_info", {})
-                            )
-                        with open(cdf_path, "rb") as f:
-                            cdf_bytes = f.read()
+                    # CDF export via PySPEDAS: fetched on request, then offered
+                    # for download. The result may be one CDF or a zip of several.
+                    dl_info = dict(st.session_state.get("download_info", {}))
+                    export_key = repr(sorted(dl_info.items()))
+                    prepared = st.session_state.get("cdf_export")
+                    if not prepared or prepared.get("key") != export_key:
+                        if st.button("Prepare CDF", width="stretch"):
+                            try:
+                                from downloader import download_cdf_pyspedas
+                                with st.spinner("Fetching CDF files via PySPEDAS"):
+                                    cdf_path, cdf_name = download_cdf_pyspedas(dl_info)
+                                with open(cdf_path, "rb") as f:
+                                    st.session_state["cdf_export"] = {
+                                        "key": export_key, "name": cdf_name, "bytes": f.read()
+                                    }
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"CDF export failed: {e}")
+                    else:
                         st.download_button(
-                            label="Download CDF",
-                            data=cdf_bytes,
-                            file_name=cdf_name,
+                            label=f"Download {prepared['name']}",
+                            data=prepared["bytes"],
+                            file_name=prepared["name"],
                             mime="application/octet-stream",
-                            use_container_width=True
+                            width="stretch"
                         )
-                    except Exception as e:
-                        st.error(f"CDF export failed: {e}")
             
             # No bottom divider
 
@@ -1719,7 +990,7 @@ def render_analysis(analysis_mode: str, subsample_pts: int):
     info = st.session_state.get('download_info', {})
     
     if not data:
-        st.warning("No data loaded.")
+        st.warning("No data loaded")
         return
     
     if analysis_mode == "Time Series":
@@ -1729,7 +1000,7 @@ def render_analysis(analysis_mode: str, subsample_pts: int):
     elif analysis_mode == "PDF & Moments":
         render_pdf_analysis(data, info, subsample_pts)
     elif analysis_mode == "Partial Variance of Increments (PVI)":
-        render_pvi_analysis(data, info)
+        render_pvi_analysis(data, info, subsample_pts)
     elif analysis_mode == "Summary":
         render_summary_analysis(data, info, subsample_pts)
 
@@ -1791,10 +1062,10 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
             date_str = start_dt.strftime('%d %B %Y')
             time_str = f"{start_dt.strftime('%H:%M:%S')} – {end_dt.strftime('%H:%M:%S')}"
             # e.g. "MMS 1 | B | GSE | 12 Jan 2024 | 12:00:00 - 14:00:00"
-            title = f"MMS {probe} | {meta['label']} | {coord} | {date_str} | {time_str}"
+            title = " | ".join(p for p in (f"MMS {probe}", meta['label'], coord, date_str, time_str) if p)
         else:
             date_str = f"{start_dt.strftime('%d %b %Y %H:%M')} – {end_dt.strftime('%d %b %Y %H:%M')}"
-            title = f"MMS {probe} | {meta['label']} | {coord} | {date_str}"
+            title = " | ".join(p for p in (f"MMS {probe}", meta['label'], coord, date_str) if p)
         
         # --- Subsampling with Persistence ---
         # Cache subsampled data to avoid recomputing on every rerun
@@ -1802,16 +1073,18 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
         subsample_cache = st.session_state.setdefault('subsample_cache', {})
         if cache_key not in subsample_cache:
             subsample_cache[cache_key] = _subsample_df(df, subsample_pts)
+            while len(subsample_cache) > 8:  # bounded: old settings are not kept forever
+                subsample_cache.pop(next(iter(subsample_cache)))
         plot_df = subsample_cache[cache_key]
         
         # --- Plotting ---
         # Simple help text (avoiding Streamlit components with Material Icons font issues)
-        st.caption("💡 **Tip:** Click legend items to show/hide • Drag to zoom • Double-click to reset • Toolbar in top-right for more")
+        st.caption("Click a legend item to show or hide it · drag to zoom · double-click to reset · more tools top right")
         
         # Call the new unified plotter with metadata
         fig = plot_time_series(plot_df, meta, title=title)
         
-        st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
         
         # --- Caption with Metadata and Cadence ---
         if len(df) > 1:
@@ -1826,15 +1099,15 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
                 rate = info.get('data_rate', '').upper()
                 lvl = info.get('level', '').lower()
                 
-                meta_str = f"MMS{probe} {instr} ({rate}/{lvl}) | {coord}"
+                meta_str = f"MMS{probe} {instr} ({rate}/{lvl})" + (f" · {coord}" if coord else "")
                 stats_str = f"{len(plot_df):,} displayed / {len(df):,} total points | fs ≈ {fs:.2f} Hz (dt ≈ {avg_dt:.4f} s)"
                 
-                st.caption(f"**{meta_str}** — {stats_str}")
+                st.caption(f"{meta_str} — {stats_str}")
             except Exception:
                 st.caption(f"{key}: {len(plot_df):,} of {len(df):,} points")
         
         # Subsample hint
-        st.info("💡 **Tip:** Adjust **Subsample Points** in the sidebar (left panel) to change plot resolution.", icon="⚙️")
+        st.caption("Plot resolution follows **Subsample points** in the sidebar")
 
 
 def _plot_generic_vector(df, title: str, y_label: str, colors: dict):
@@ -1898,7 +1171,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     import pandas as pd
     from physics import find_target_alpha_range
     
-    st.markdown("### Power Spectral Density")
+    st.markdown("### Power spectral density")
     st.caption("Calculated using the Welch (1967) method.")
     
     # Filter to only include DataFrames
@@ -1906,7 +1179,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
                       if isinstance(v, pd.DataFrame) and not v.empty}
     
     if not valid_datasets:
-        st.warning("No valid data available for PSD analysis. Please load data first.")
+        st.warning("No data for PSD analysis yet. Load a dataset first")
         return
     
     dataset_keys = list(valid_datasets.keys())
@@ -1928,10 +1201,9 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     # Variable Selection
     selected_col = st.selectbox("Variable", columns, key="psd_col")
     
-    # Compute PSD (cached)
+    # Compute PSD (cached) on full-resolution data. Subsampling is for display
+    # only: decimating before Welch aliases power and moves the Nyquist frequency.
     df_psd = df
-    if subsample_pts and subsample_pts < len(df):
-        df_psd = _subsample_df(df, subsample_pts)
 
     data = df_psd[selected_col].values
     clean_data = data[~np.isnan(data)]
@@ -1985,15 +1257,15 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     col_mode, col_dual = st.columns([2, 1])
     with col_mode:
         fit_mode = st.radio(
-            "Fitting Mode",
-            ["Manual Range", "Target Spectral Index"],
+            "Fitting mode",
+            ["Manual range", "Target spectral index"],
             horizontal=True,
             key="psd_fit_mode",
             help="Manual: Specify f_min/f_max. Target: Auto-find range matching α."
         )
     with col_dual:
         enable_dual_fit = st.checkbox(
-            "Enable Fit 2",
+            "Enable fit 2",
             value=False,
             key="psd_dual_fit",
             help="Add second spectral slope fit"
@@ -2004,9 +1276,9 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     # =========================================================================
     with st.form(key="psd_control_form"):
         
-        if fit_mode == "Manual Range":
+        if fit_mode == "Manual range":
             # --- MANUAL MODE ---
-            st.markdown("**Fit 1 (Red)**")
+            st.markdown("**Fit 1 (red)**")
             c1, c2 = st.columns(2)
             with c1:
                 fit1_fmin_str = st.text_input(
@@ -2024,7 +1296,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
             target_alpha2 = None
             
             if enable_dual_fit:
-                st.markdown("**Fit 2 (Green)**")
+                st.markdown("**Fit 2 (green)**")
                 c3, c4 = st.columns(2)
                 with c3:
                     fit2_fmin_str = st.text_input(
@@ -2071,16 +1343,16 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
                 )
                 target_alpha2 = None
         
-        submitted = st.form_submit_button("Update Plot", use_container_width=True, type="primary")
+        submitted = st.form_submit_button("Update plot", width="stretch", type="primary")
 
     def _parse_float_in_range(val_str: str, min_val: float, max_val: float, label: str):
         try:
             val = float(val_str)
         except Exception:
-            st.error(f"⚠️ {label} must be a valid number")
+            st.error(f"{label} must be a number")
             return None
         if val < min_val or val > max_val:
-            st.error(f"⚠️ {label} must be between {min_val:.4f} and {max_val:.4f} Hz")
+            st.error(f"{label} must be between {min_val:.4f} and {max_val:.4f} Hz")
             return None
         return val
     
@@ -2091,12 +1363,12 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     fit2_range = None
     
     # Compute Fit 1 range
-    if fit_mode == "Manual Range":
+    if fit_mode == "Manual range":
         fit1_fmin = _parse_float_in_range(fit1_fmin_str, f_min_data, f_max_data, "f₁ min")
         fit1_fmax = _parse_float_in_range(fit1_fmax_str, f_min_data, f_max_data, "f₁ max")
         if fit1_fmin is not None and fit1_fmax is not None:
             if fit1_fmin >= fit1_fmax:
-                st.error("⚠️ f₁ min must be < f₁ max")
+                st.error("f₁ min must be below f₁ max")
             else:
                 fit1_range = (fit1_fmin, fit1_fmax)
     else:
@@ -2108,12 +1380,12 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     
     # Compute Fit 2 range (if enabled)
     if enable_dual_fit:
-        if fit_mode == "Manual Range":
+        if fit_mode == "Manual range":
             fit2_fmin = _parse_float_in_range(fit2_fmin_str, f_min_data, f_max_data, "f₂ min")
             fit2_fmax = _parse_float_in_range(fit2_fmax_str, f_min_data, f_max_data, "f₂ max")
             if fit2_fmin is not None and fit2_fmax is not None:
                 if fit2_fmin >= fit2_fmax:
-                    st.error("⚠️ f₂ min must be < f₂ max")
+                    st.error("f₂ min must be below f₂ max")
                 else:
                     fit2_range = (fit2_fmin, fit2_fmax)
         else:
@@ -2124,7 +1396,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
                 st.error(f"Fit 2 range error: {e}")
     
     # Plot
-    st.caption("💡 **Tip:** Point on the plot to see exact values • Click legend items to show/hide • Drag to zoom • Double-click to reset • Toolbar in top-right for more")
+    st.caption("Hover for exact values · click a legend item to show or hide it · drag to zoom · double-click to reset")
     
     try:
         # Construct dynamic title & metadata
@@ -2140,41 +1412,41 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
             psd.frequencies, psd.power, title=plot_title,
             psd_units=units, fit1_range=fit1_range, fit2_range=fit2_range
         )
-        st.plotly_chart(fig, use_container_width=False, config=PSD_CONFIG)
+        st.plotly_chart(fig, width="content", config=PSD_CONFIG)
         
         # =================================================================
         # RESULTS - Clean, readable metrics
         # =================================================================
         if alpha1 is not None or alpha2 is not None:
-            st.markdown("#### Spectral Indices")
+            st.markdown("#### Spectral indices")
             
             col1, col2 = st.columns(2)
             
-            with col1:
-                if alpha1 is not None and fit1_range:
-                    st.metric(
-                        label="α₁ (Inertial)",
-                        value=f"{alpha1:.3f}",
-                        delta=f"{fit1_range[0]:.3f} – {fit1_range[1]:.3f} Hz",
-                        delta_color="off"
-                    )
-            
-            with col2:
-                if alpha2 is not None and fit2_range:
-                    st.metric(
-                        label="α₂ (Kinetic)",
-                        value=f"{alpha2:.3f}",
-                        delta=f"{fit2_range[0]:.3f} – {fit2_range[1]:.3f} Hz",
-                        delta_color="off"
-                    )
+            targets = {}
+            if fit_mode != "Manual range":
+                targets = {1: target_alpha1, 2: target_alpha2 if enable_dual_fit else None}
+            for col, n, alpha, rng, name in (
+                (col1, 1, alpha1, fit1_range, "α₁ (inertial)"),
+                (col2, 2, alpha2, fit2_range, "α₂ (kinetic)"),
+            ):
+                if alpha is None or not rng:
+                    continue
+                with col:
+                    st.metric(label=name, value=f"{alpha:.3f}")
+                    st.caption(f"`{rng[0]:.3f} – {rng[1]:.3f} Hz`")
+                    target = targets.get(n)
+                    if target is not None and abs(alpha - target) > 0.2:
+                        st.caption(
+                            f"No range in this spectrum has a slope near {target:.2f}; "
+                            f"this is the closest match. A longer interval reaches lower frequencies."
+                        )
         
         # Metadata Footer
         st.markdown(
-            f"<div style='font-size: 0.9em; color: #555; margin-top: 10px;'>"
-            f"<b>Dataset:</b> {dataset_str}<br>"
-            f"<b>Sampling Frequency (Fs):</b> {psd.sampling_frequency:.1f} Hz | "
-            f"<b>Window Size:</b> {psd.nperseg} | "
-            f"<b>Total Points (N):</b> {len(clean_data):,}"
+            f"<div style='font-size: 0.8125rem; color: #85858b; margin-top: 12px; line-height: 1.6;'>"
+            f"{dataset_str}<br>"
+            f"<span class='mono'>fs {psd.sampling_frequency:.1f} Hz · window {psd.nperseg} · "
+            f"N {len(clean_data):,} · Δf {psd.sampling_frequency / psd.nperseg:.3g} Hz</span>"
             "</div>",
             unsafe_allow_html=True
         )
@@ -2190,23 +1462,22 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
     # Ensure physics functions are available
     from physics import compute_pdf_robust, cached_stats, compute_kde
     
-    st.markdown("### PDF & Moments")
+    st.markdown("### PDF and moments")
     
     # Filter to only include DataFrames (not CDFLoader objects)
     valid_datasets = {k: v for k, v in datasets.items() 
                       if isinstance(v, pd.DataFrame) and not v.empty}
     
     if not valid_datasets:
-        st.warning("No valid data available for PDF analysis. Please load data first.")
+        st.warning("No data for PDF analysis yet. Load a dataset first")
         return
     
     # 1. UI CLEANUP: Automatically use the active dataset (first one)
     selected_key = list(valid_datasets.keys())[0]
     
+    # Full-resolution data: the histogram and moments are cheap, and
+    # decimating would bias the tails of the distribution.
     df = valid_datasets[selected_key]
-    if subsample_pts:
-        df = _subsample_df(df, subsample_pts)
-        
     columns = list(df.columns)
     
     # Variable Selector (Top)
@@ -2223,7 +1494,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
     # === LEFT: VISUALIZATION & CONTROLS ===
     with c_left:
         with st.container(border=True):
-            st.markdown("##### Visualization Settings")
+            st.markdown("##### Plot settings")
             
             # Controls Row 1
             c_bins, c_log = st.columns([2, 1])
@@ -2232,12 +1503,12 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
 
             # Controls Row 2 (Plot Type & Kernel)
             c_type, c_kernel = st.columns([1.5, 1])
-            plot_type = c_type.radio("Plot Type", ["Histogram", "KDE (PDF Line)", "Combined"], horizontal=True, key="pdf_type")
+            plot_type = c_type.radio("Plot type", ["Histogram", "KDE (PDF Line)", "Combined"], horizontal=True, key="pdf_type")
             
             kde_kernel = 'gaussian'
             if plot_type in ["KDE (PDF Line)", "Combined"]:
                 kde_kernel = c_kernel.selectbox(
-                    "Kernel Type", 
+                    "Kernel", 
                     ['gaussian', 'tophat', 'epanechnikov', 'exponential', 'linear', 'cosine'],
                     key="pdf_kernel"
                 )
@@ -2277,7 +1548,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
                 plot_bgcolor='white',
                 paper_bgcolor='white',
                 font=dict(color='black', family='Arial, sans-serif'),
-                title=None,
+                title=dict(text=""),
                 xaxis_title=dict(text=f"{selected_col} [{units}]", font=dict(size=16, color='black')),
                 yaxis_title=dict(text="Probability Density", font=dict(size=16, color='black')),
                 height=550, # Slightly smaller to fit layout
@@ -2298,7 +1569,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
             if logy:
                 fig.update_yaxes(type="log")
                 
-            st.plotly_chart(fig, use_container_width=True, config={'editable': False, 'displayModeBar': True})
+            st.plotly_chart(fig, width="stretch", config={'editable': False, 'displayModeBar': True})
             
         except Exception as e:
             st.error(f"Plotting error: {e}")
@@ -2306,27 +1577,13 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
     # === RIGHT: STATISTICAL SUMMARY ===
     with c_right:
         with st.container(border=True):
-            st.markdown("#### Statistical Summary")
+            st.markdown("#### Statistical summary")
             try:
                 with _timed("Stats compute", st.session_state.get("perf_telemetry", False)):
                     stats = cached_stats(clean_data)
                 
-                # 2 Columns x 5 Rows
-                sc1, sc2 = st.columns(2)
-                
-                # Column 1
-                sc1.metric("Mean", f"{stats.mean:.4g}")
-                sc1.metric("Median", f"{stats.median:.4g}")
-                sc1.metric("Std Dev", f"{stats.std:.4g}")
-                sc1.metric("Variance", f"{stats.variance:.4g}")
-                sc1.metric("Skewness", f"{stats.skewness:.4f}")
-                
-                # Column 2
-                sc2.metric("Kurtosis", f"{stats.kurtosis:.4f}")
-                sc2.metric("Min", f"{stats.min_val:.4g}")
-                sc2.metric("Max", f"{stats.max_val:.4g}")
-                sc2.metric("Samples", f"{stats.n_samples:,}")
-                sc2.metric("NaNs", f"{stats.n_nan:,}")
+                st.markdown(_stats_table_html(stats, n_nan=int(np.sum(~np.isfinite(data)))),
+                            unsafe_allow_html=True)
                 
             except Exception as e:
                 st.error(f"Stats Error: {e}")
@@ -2335,14 +1592,14 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
 def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
     """Render Summary Statistics analysis."""
     import pandas as pd
-    st.markdown("### Summary Statistics")
+    st.markdown("### Summary statistics")
     
     # Filter to only include DataFrames (not CDFLoader objects)
     valid_datasets = {k: v for k, v in datasets.items() 
                       if isinstance(v, pd.DataFrame) and not v.empty}
     
     if not valid_datasets:
-        st.warning("No valid data available for Summary analysis. Please load data first.")
+        st.warning("No data for the summary yet. Load a dataset first")
         return
     
     dataset_keys = list(valid_datasets.keys())
@@ -2358,14 +1615,11 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
     
 
     # Quick time series preview
-    step = max(1, len(time_data) // min(subsample_pts, 8000))
-    
-    # Unified Plotter
-    plot_df = df[[selected_col]].iloc[::step]
+    plot_df = _subsample_df(df[[selected_col]], min(subsample_pts, 8000))
     meta = {'label': selected_col, 'unit': '', 'type': 'scalar'}
     fig = plot_time_series(plot_df, meta, title=f"{selected_key}: {selected_col}")
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     
     c1, c2 = st.columns(2)
     
@@ -2374,8 +1628,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
         try:
             with _timed("Stats compute", st.session_state.get("perf_telemetry", False)):
                 stats = cached_stats(clean_data)
-            for n, v in create_stats_display(stats).items():
-                st.text(f"{n}: {v}")
+            st.markdown(_stats_table_html(stats, n_nan=int(np.sum(~np.isfinite(data)))), unsafe_allow_html=True)
         except Exception as e:
             st.error(str(e))
     
@@ -2384,14 +1637,16 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
         try:
             with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
                 psd = cached_psd(data, time_data)
-            units = "nT²/Hz" if 'B' in selected_col else "km²/s²/Hz"
-            fig, _ = create_psd_plot(psd.frequencies, psd.power, psd_units=units, height=350)
-            st.plotly_chart(fig, use_container_width=True)
+            units = {'FGM': "nT²/Hz", 'SCM': "nT²/Hz", 'EDP': "(mV/m)²/Hz", 'EDI': "(mV/m)²/Hz",
+                     'DIS': "(km/s)²/Hz", 'DES': "(km/s)²/Hz"}.get(str(selected_key).upper(), "units²/Hz")
+            fig, _, _ = create_psd_plot(psd.frequencies, psd.power, psd_units=units)
+            fig.update_layout(height=350)
+            st.plotly_chart(fig, width="stretch")
         except Exception as e:
             st.error(str(e))
 
 
-def render_pvi_analysis(datasets: dict, info: dict):
+def render_pvi_analysis(datasets: dict, info: dict, subsample_pts: int = 100_000):
     """
     Render Partial Variance of Increments (PVI) analysis.
     
@@ -2401,7 +1656,7 @@ def render_pvi_analysis(datasets: dict, info: dict):
     from physics import compute_pvi
     from plots import PLOTLY_CONFIG, PUBLICATION_LAYOUT, COLORS, GRID_COLOR
     
-    st.markdown("### Partial Variance of Increments (PVI)")
+    st.markdown("### Partial variance of increments (PVI)")
     
     # 1. Definition Section
     st.markdown(r"""
@@ -2414,19 +1669,26 @@ def render_pvi_analysis(datasets: dict, info: dict):
     """)
     
     # 2. Controls
+    # Allow lags up to ~1 s at any cadence (8192 samples for burst SCM/EDP).
+    max_lag = 100
+    for _df in datasets.values():
+        if isinstance(_df, pd.DataFrame) and len(_df) > 1:
+            _dt = np.median(np.diff(_df.index.values[:10_000]).astype('int64')) / 1e9
+            if _dt > 0:
+                max_lag = max(max_lag, min(len(_df) // 10, int(round(1.0 / _dt))))
     with st.container():
         c1, c2, c3 = st.columns([1, 1, 2])
         with c1:
             lag = st.slider(
-                "Time Lag (τ)", 
+                "Lag τ (samples)", 
                 min_value=1, 
-                max_value=100, 
+                max_value=max_lag, 
                 value=1,
                 help="Separation between data points for increment calculation."
             )
         with c2:
             threshold = st.number_input(
-                "Detection Threshold (θ)",
+                "Threshold θ",
                 min_value=0.0,
                 value=3.0,
                 step=0.1,
@@ -2457,7 +1719,7 @@ def render_pvi_analysis(datasets: dict, info: dict):
         elif bl and bm and bn:
             vector_cols = [bl, bm, bn]
         else:
-            st.warning(f"Dataset {key} does not appear to have 3 vector components (XYZ or LMN). Skipping.")
+            st.warning(f"Dataset {key} has no 3 vector components (XYZ or LMN), skipped")
             continue
             
         data_vectors = df[vector_cols].values
@@ -2477,22 +1739,26 @@ def render_pvi_analysis(datasets: dict, info: dict):
         pvi_time = clean_time[:-lag]
         
         # --- Visualization ---
-        st.subheader(f"PVI Series ({key})")
+        st.subheader(f"PVI series ({key})")
         # Standard Tip placed small right under title
-        st.caption(f"💡 Tip: Adjust **Time Lag (τ)** to detect structures of different scales. (RMS: {rms:.2f} nT)")
+        unit = {'FGM': 'nT', 'SCM': 'nT', 'EDP': 'mV/m', 'EDI': 'mV/m', 'DIS': 'km/s', 'DES': 'km/s'}.get(str(key).upper(), '')
+        dt_s = np.median(np.diff(clean_time.values).astype('int64')) / 1e9 if len(clean_time) > 1 else float('nan')
+        st.caption(f"τ = `{lag * dt_s:.3g} s` · RMS increment `{rms:.3g} {unit}` · change τ to pick out structures at other scales")
         
         # Identify peaks
         peaks_mask = pvi > threshold
         n_peaks = np.sum(peaks_mask)
         max_pvi = np.max(pvi) if len(pvi) > 0 else 0
         
-        # Plot
+        # Plot: statistics above use every sample; the trace shows the min/max
+        # envelope so burst SCM/EDP (millions of points) stays responsive.
+        plot_pvi = _subsample_df(pd.DataFrame({'pvi': pvi}, index=pvi_time), subsample_pts)
         fig = go.Figure()
         
         # Main PVI line (Black)
         fig.add_trace(go.Scatter(
-            x=pvi_time,
-            y=pvi,
+            x=plot_pvi.index,
+            y=plot_pvi["pvi"].to_numpy(),
             mode='lines',
             name='PVI',
             line=dict(color='black', width=1.5),
@@ -2550,7 +1816,7 @@ def render_pvi_analysis(datasets: dict, info: dict):
         fig.update_yaxes(**grid_style)
         fig.update_yaxes(title_standoff=15, zeroline=True, zerolinecolor='rgba(0,0,0,0.3)')
         
-        st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
         
         # --- Statistics Panel ---
         st.markdown("#### Statistics")
@@ -2559,9 +1825,9 @@ def render_pvi_analysis(datasets: dict, info: dict):
         with sc1:
             st.metric("Maximum PVI", f"{max_pvi:.2f}")
         with sc2:
-            st.metric("Detected Structures", f"{n_peaks}", help=f"Number of points where PVI > {threshold}")
+            st.metric("Samples above θ", f"{n_peaks:,}", help=f"Number of samples with PVI > {threshold}. Neighbouring samples of one structure are counted separately.")
         with sc3:
-            st.metric("Increment Kurtosis", f"{kurtosis:.2f}", help="Pearson Kurtosis of |ΔB|. Values > 3 indicate intermittency.")
+            st.metric("Increment kurtosis", f"{kurtosis:.2f}", help="Pearson kurtosis of |ΔB|. Values > 3 indicate intermittency.")
 
 
 def main():

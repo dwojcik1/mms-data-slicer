@@ -440,7 +440,7 @@ def plot_time_series(df, meta, title=None):
     Args:
         df: DataFrame (index=Epoch)
         meta: Dict with keys 'label', 'unit', 'type'
-              example: {'label': r"$\mathbf{B}$", 'unit': "[nT]", 'type': 'vector'}
+              example: {'label': 'B', 'unit': '[nT]', 'type': 'vector'}
     """
     fig = go.Figure()
 
@@ -805,7 +805,7 @@ def create_psd_plot(
         height=700,
         
         # No title in the plot (use st.subheader instead)
-        title=None,
+        title=dict(text=""),  # None renders as "undefined" in Plotly 6
         
         xaxis=dict(
             title_text="Frequency [Hz]",
@@ -963,7 +963,7 @@ def create_stats_display(stats) -> Dict[str, Any]:
         "Std Dev": f"{stats.std:.6g}",
         "Variance": f"{stats.variance:.6g}",
         "Skewness": f"{stats.skewness:.4f}",
-        "Kurtosis": f"{stats.kurtosis:.4f}",
+        "Excess kurtosis": f"{stats.kurtosis:.4f}",
         "Min": f"{stats.min_val:.6g}",
         "Max": f"{stats.max_val:.6g}",
         "Samples": f"{stats.n_samples:,}",

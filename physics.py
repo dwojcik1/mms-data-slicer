@@ -176,7 +176,9 @@ def _largest_contiguous_segment(
     return slice(int(starts[max_idx]), int(ends[max_idx]))
 
 
-@st.cache_data(show_spinner=False)
+# Not cached here: callers cache with the data hashed (see main.py).
+# st.cache_data skips '_'-prefixed arguments, so caching this function
+# returned one input's result for every other input.
 def compute_psd_welch(
     _data: np.ndarray,
     _time_data: np.ndarray,
@@ -321,7 +323,6 @@ def compute_mms_trace_psd(data_vector: np.ndarray, time: np.ndarray, kind: str =
     raise ValueError("Data must be 1D array or (N,3) vector.")
 
 
-@st.cache_data(show_spinner=False)
 def compute_pdf(
     _data: np.ndarray,
     n_bins: int = 50,
@@ -381,7 +382,6 @@ def compute_pdf(
 
 
 
-@st.cache_data(show_spinner=False)
 def compute_statistics(_data: np.ndarray) -> StatisticsResult:
     """
     Compute statistical moments and descriptors.
@@ -421,7 +421,6 @@ def compute_statistics(_data: np.ndarray) -> StatisticsResult:
     )
 
 
-@st.cache_data(show_spinner=False)
 def compute_structure_function(
     _data: np.ndarray,
     _time_data: np.ndarray,
@@ -466,7 +465,6 @@ def compute_structure_function(
     return results
 
 
-@st.cache_data(show_spinner=False)
 def compute_flatness(_data: np.ndarray, scales: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
     """
     Compute scale-dependent flatness (kurtosis of increments).
@@ -510,7 +508,6 @@ def compute_flatness(_data: np.ndarray, scales: Optional[np.ndarray] = None) -> 
     return scales[:len(flatness)], np.array(flatness)
 
 
-@st.cache_data(show_spinner=False)
 def fit_power_law(
     _x: np.ndarray,
     _y: np.ndarray,
@@ -553,7 +550,6 @@ def fit_power_law(
     return alpha, A, r_squared
 
 
-@st.cache_data(show_spinner=False)
 def find_target_alpha_range(
     _frequencies: np.ndarray,
     _power: np.ndarray,
@@ -733,6 +729,9 @@ def cached_stats(data_tuple: tuple) -> StatisticsResult:
     return compute_statistics(data)
 
 
+KDE_MAX_SAMPLES = 50_000
+
+
 @st.cache_data(show_spinner=False)
 def compute_kde(
     data: np.ndarray,
@@ -766,9 +765,16 @@ def compute_kde(
         from scipy import stats
         # scipy gaussian_kde uses 'scott' or 'silverman' rule, or a scalar constant for bandwidth multiplier
         # mapping bandwidth to scipy format if provided as float (approximation)
-        bw_method = bandwidth if bandwidth else 'scott' 
-        
-        kde = stats.gaussian_kde(data_clean, bw_method=bw_method)
+        bw_method = bandwidth if bandwidth else 'scott'
+
+        # Cost is O(N * n_points); fit on a fixed random subsample for large N.
+        # The histogram PDF still uses every sample.
+        sample = data_clean
+        if len(sample) > KDE_MAX_SAMPLES:
+            rng = np.random.default_rng(0)
+            sample = rng.choice(sample, KDE_MAX_SAMPLES, replace=False)
+
+        kde = stats.gaussian_kde(sample, bw_method=bw_method)
         density = kde(x_grid)
         return x_grid, density
         

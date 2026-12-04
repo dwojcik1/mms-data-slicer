@@ -1,7 +1,7 @@
 """
-downloader.py - NASA CDAWeb Data Download Module
-==================================================
-Download MMS mission data directly from NASA CDAWeb.
+downloader.py - MMS data download module
+========================================
+Download MMS mission data from NASA CDAWeb or the LASP MMS Science Data Center.
 """
 
 import pandas as pd
@@ -23,6 +23,7 @@ import json
 import pickle
 from pathlib import Path
 import threading
+import time
 
 # ============================================================================
 # Server-Side Caching Configuration
@@ -41,7 +42,7 @@ _thread_local = threading.local()
 def _get_cdas_client():
     """Create and cache a CDAWeb client (resource)."""
     from cdasws import CdasWs
-    return CdasWs()
+    return CdasWs(timeout=(10, 120))
 
 
 def _get_requests_session() -> requests.Session:
@@ -192,101 +193,329 @@ def _cleanup_cache_if_needed():
             total_size -= size
 
 
-def _download_and_process_cdf(
-    file_url: str,
-    start_time: datetime,
-    end_time: datetime,
-    probe: str,
-    data_rate: str,
-    level: str,
-    coord: str,
-    var_name: str
-) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """
-    Download and process a single CDF file.
-    
-    Returns:
-        Tuple of (times_filtered, values_filtered) or (None, None) on error
+# ============================================================================
+# Data transport: CDAWeb subsets and MMS SDC files
+# ============================================================================
+# CDAWeb cuts server-side subsets, which suits survey data (SDC survey files
+# span whole days). The LASP MMS Science Data Center serves the original CDF
+# files, which suits burst data (one file per ~2.5 min segment, no server-side
+# processing wait). Burst requests try the SDC first, everything else tries
+# CDAWeb first, and each is the other's fallback, so an outage of one service
+# does not stop the app.
+
+SDC_API = "https://lasp.colorado.edu/mms/sdc/public/files/api/v1"
+SDC_FILE_DIR = CACHE_DIR / "sdc_files"
+SDC_FILE_CACHE_MB = int(os.environ.get('MMS_SDC_FILE_CACHE_MB', '2000'))
+HTTP_TIMEOUT = (10, 120)  # (connect, read) seconds
+SDC_INSTRUMENT_IDS = {}  # SDC ids match the app's instrument keys (feeps, not epd-feeps)
+SOURCE_LABELS = {'sdc': 'MMS SDC', 'cdaweb': 'CDAWeb'}
+
+
+TT2000_FILL = np.iinfo(np.int64).min
+
+
+def _epoch_to_datetime64(epoch) -> np.ndarray:
+    """Convert CDF epochs to datetime64[ns], fast and exact.
+
+    TT2000 (int64) is UTC nanoseconds plus a leap-second offset that is
+    constant between leap seconds. The offset is taken from cdflib's exact
+    per-point encode() at both ends of the array and applied to all samples.
+    If the ends disagree (a leap second inside the data, e.g. 2016-12-31),
+    every sample is encoded individually instead.
+
+    Avoids cdfepoch.encode() on whole arrays (~70 s for 18 min of burst FGM)
+    and cdfepoch.to_datetime(), which returns wrong dates for arrays longer
+    than ~1000 samples in cdflib 1.3.8.
     """
     import cdflib
-    
+    epoch = np.asarray(epoch)
+    if epoch.dtype == np.int64 and epoch.size:
+        valid = epoch != TT2000_FILL
+        if valid.any():
+            ends = epoch[valid][[0, -1]]
+            ends_utc = np.array(cdflib.cdfepoch.encode(ends), dtype='datetime64[ns]').view('int64')
+            offsets = ends_utc - ends
+            if offsets[0] == offsets[1]:
+                out = (epoch + offsets[0]).view('datetime64[ns]')
+                out[~valid] = np.datetime64('NaT')
+                return out
+    return np.array(cdflib.cdfepoch.encode(epoch), dtype='datetime64[ns]')
+
+
+def _find_epoch_var(cdf, zvars: List[str], data_var: str) -> Optional[str]:
+    """Return the epoch variable of data_var, from its DEPEND_0 attribute if present."""
+    try:
+        dep = cdf.varattsget(data_var).get('DEPEND_0')
+        if isinstance(dep, str) and dep in zvars:
+            return dep
+    except Exception:
+        pass
+    for name in ('Epoch', 'epoch'):
+        if name in zvars:
+            return name
+    return next((z for z in zvars if 'epoch' in z.lower()), None)
+
+
+def _extract_cdf(
+    path,
+    var_names: List[str],
+    var_patterns: List[str],
+    start_time: datetime,
+    end_time: datetime
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Read one variable and its epoch from a local CDF file, cut to [start, end]."""
+    import cdflib
+    try:
+        cdf = cdflib.CDF(str(path))
+        zvars = list(getattr(cdf.cdf_info(), 'zVariables', []))
+
+        var = next((v for v in var_names if v in zvars), None)
+        if var is None:
+            for pattern in var_patterns:
+                base = pattern.split('{')[0].lower()
+                var = next((z for z in zvars if base and base in z.lower()), None)
+                if var:
+                    break
+        if var is None:
+            return None, None
+
+        epoch_var = _find_epoch_var(cdf, zvars, var)
+        if epoch_var is None:
+            return None, None
+
+        epoch = cdf.varget(epoch_var)
+        if epoch is None or len(epoch) == 0:
+            return None, None
+        times = _epoch_to_datetime64(epoch)
+        mask = (times >= np.datetime64(start_time)) & (times <= np.datetime64(end_time))
+        idx = np.flatnonzero(mask)
+        if not idx.size:
+            return None, None
+        # Read only the records inside the window: burst files hold far more
+        # samples than a short interval needs.
+        first, last = int(idx[0]), int(idx[-1])
+        data = cdf.varget(var, startrec=first, endrec=last)
+        if data is None:
+            return None, None
+        data = np.asarray(data)
+        if data.ndim == 0:
+            data = data.reshape(1)
+        times, mask = times[first:last + 1], mask[first:last + 1]
+        n = min(len(times), len(data))
+        times, mask, data = times[:n], mask[:n], data[:n]
+        if not mask.all():
+            times, data = times[mask], data[mask]
+        if data.ndim > 2:
+            # Spectra: average over all but the time and last dimension
+            data = np.nanmean(data, axis=tuple(range(1, data.ndim - 1)))
+        return times, data
+    except Exception as e:
+        warnings.warn(f"Failed to read {path}: {e}")
+        return None, None
+
+
+def _concat_sorted(chunks: List[Tuple[np.ndarray, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray]:
+    """Concatenate per-file chunks, sort by time and drop duplicate samples."""
+    chunks.sort(key=lambda c: c[0][0])
+    times = chunks[0][0] if len(chunks) == 1 else np.concatenate([c[0] for c in chunks])
+    values = chunks[0][1] if len(chunks) == 1 else np.concatenate([c[1] for c in chunks])
+    chunks.clear()  # release the per-file arrays before any further copies
+    step = np.diff(times.view('int64'))
+    if (step > 0).all():
+        return times, values
+    if (step < 0).any():
+        order = np.argsort(times, kind='stable')
+        times, values = times[order], values[order]
+        step = np.diff(times.view('int64'))
+    keep = np.ones(len(times), dtype=bool)
+    keep[1:] = step > 0
+    return times[keep], values[keep]
+
+
+def _parallel_chunks(fn, items) -> List[Tuple[np.ndarray, np.ndarray]]:
+    chunks = []
+    if not items:
+        return chunks
+    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(items))) as executor:
+        for times, values in executor.map(fn, items):
+            if times is not None and values is not None and len(times):
+                chunks.append((times, values))
+    return chunks
+
+
+# --- CDAWeb -----------------------------------------------------------------
+
+def _cdaweb_file(url: str, var_names, var_patterns, start_time, end_time):
     session = _get_requests_session()
-    
     with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
         tmp_path = tmp.name
-    
     try:
-        # Download with streaming for memory efficiency
-        with session.get(file_url, stream=True, timeout=30) as response:
+        with session.get(url, stream=True, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             with open(tmp_path, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=8192):
+                for chunk in response.iter_content(chunk_size=1 << 20):
                     if chunk:
                         f.write(chunk)
-        
-        # Read with cdflib
-        cdf = cdflib.CDF(tmp_path)
-        
-        # Get epoch data
-        epoch_data = None
-        for possible_epoch in ['Epoch', 'epoch', f'mms{probe}_fgm_epoch_{data_rate}_{level}']:
-            try:
-                epoch_data = cdf.varget(possible_epoch)
-                break
-            except:
-                continue
-        
-        if epoch_data is None:
-            # Try to find any epoch variable
-            info = cdf.cdf_info()
-            for zvar in getattr(info, 'zVariables', []):
-                if 'epoch' in zvar.lower():
-                    epoch_data = cdf.varget(zvar)
-                    break
-        
-        if epoch_data is None:
-            return None, None
-        
-        # Get field data
-        try:
-            field_data = cdf.varget(var_name)
-        except:
-            # Try alternate naming
-            alt_var = f"mms{probe}_fgm_b_{coord}_{data_rate}_{level}"
-            try:
-                field_data = cdf.varget(alt_var)
-            except:
-                return None, None
-        
-        # Convert epoch to datetime - use encode for safe TT2000 conversion
-        times = cdflib.cdfepoch.encode(epoch_data)
-        
-        # Filter to requested time range
-        times_np = np.array(times, dtype='datetime64[ns]')
-        start_np = np.datetime64(start_time)
-        end_np = np.datetime64(end_time)
-        
-        mask = (times_np >= start_np) & (times_np <= end_np)
-        times_filtered = times_np[mask]
-        values_filtered = field_data[mask]
-        
-        if len(times_filtered) > 0:
-            return times_filtered, values_filtered
-        return None, None
-        
-    except Exception as e:
-        warnings.warn(f"Failed to process file {file_url}: {e}")
-        return None, None
+        return _extract_cdf(tmp_path, var_names, var_patterns, start_time, end_time)
     finally:
-        # Clean up temp file
         try:
             os.unlink(tmp_path)
-        except:
+        except OSError:
             pass
-        # Session is thread-local and reused; do not close here.
 
 
-@st.cache_data(show_spinner="Loading FGM data...")
+def _load_via_cdaweb(dataset, var_names, var_patterns, start_time, end_time):
+    from cdasws import CdasWs
+    cdas = CdasWs(timeout=HTTP_TIMEOUT)  # one client per call: safe across threads
+    status, result = cdas.get_data_file(dataset, var_names[:1], start_time, end_time)
+    files = [d.get('Name') for d in (result or {}).get('FileDescription', []) if d.get('Name')]
+    if not files:
+        raise ValueError(f"no {dataset} files for this range (HTTP {status})")
+    chunks = _parallel_chunks(
+        lambda url: _cdaweb_file(url, var_names, var_patterns, start_time, end_time), files
+    )
+    if not chunks:
+        raise ValueError(f"{dataset} files hold no data in this range")
+    return _concat_sorted(chunks)
+
+
+# --- MMS SDC (LASP) ---------------------------------------------------------
+
+def _version_key(file_name: str) -> Tuple[str, Tuple[int, ...]]:
+    stem, _, ver = file_name[:-4].rpartition('_v')
+    return stem, tuple(int(x) for x in ver.split('.') if x.isdigit())
+
+
+def _sdc_list_files(probe, instrument, rate, level, descriptor, start_time, end_time):
+    """List the SDC files covering [start, end], latest version of each."""
+    params = {
+        'sc_ids': f'mms{probe}',
+        'instrument_ids': SDC_INSTRUMENT_IDS.get(instrument, instrument),
+        'data_rate_modes': rate,
+        'data_levels': level,
+        # Files are tagged by their start time: ask from the start of the day
+        # so a daily or 2-hour file that began before start_time is included.
+        'start_date': start_time.strftime('%Y-%m-%d'),
+        'end_date': end_time.strftime('%Y-%m-%d-%H-%M-%S'),
+    }
+    if descriptor:
+        params['descriptors'] = descriptor
+    response = _get_requests_session().get(
+        f"{SDC_API}/file_info/science", params=params, timeout=HTTP_TIMEOUT
+    )
+    response.raise_for_status()
+
+    latest = {}
+    for f in response.json().get('files', []):
+        stem, ver = _version_key(f['file_name'])
+        if stem not in latest or ver > latest[stem][0]:
+            latest[stem] = (ver, f)
+    files = sorted((v[1] for v in latest.values()), key=lambda f: f['timetag'])
+
+    start_iso = start_time.strftime('%Y-%m-%dT%H:%M:%S')
+    before = [f for f in files if f['timetag'] <= start_iso]
+    after = [f for f in files if f['timetag'] > start_iso]
+    return [(f['file_name'], int(f.get('file_size') or 0)) for f in before[-1:] + after]
+
+
+def _sdc_fetch(file_name: str, size: int) -> Path:
+    """Download one SDC file into the local file cache (reused across requests)."""
+    SDC_FILE_DIR.mkdir(parents=True, exist_ok=True)
+    path = SDC_FILE_DIR / file_name
+    if path.exists() and (not size or path.stat().st_size == size):
+        os.utime(path, None)
+        return path
+    tmp = path.with_name(f"{file_name}.{threading.get_ident()}.part")
+    session = _get_requests_session()
+    with session.get(f"{SDC_API}/download/science", params={'file': file_name},
+                     stream=True, timeout=HTTP_TIMEOUT) as response:
+        response.raise_for_status()
+        with open(tmp, 'wb') as f:
+            for chunk in response.iter_content(chunk_size=1 << 20):
+                if chunk:
+                    f.write(chunk)
+    os.replace(tmp, path)
+    return path
+
+
+def _trim_sdc_cache():
+    """Keep the SDC file cache under MMS_SDC_FILE_CACHE_MB, oldest use first."""
+    try:
+        now = datetime.now().timestamp()
+        for part in SDC_FILE_DIR.glob('*.part'):
+            if now - part.stat().st_mtime > 3600:  # left behind by an interrupted download
+                part.unlink(missing_ok=True)
+        files = sorted(SDC_FILE_DIR.glob('*.cdf'), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        limit = SDC_FILE_CACHE_MB * 1024 * 1024
+        while files and total > limit:
+            p = files.pop(0)
+            total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _load_via_sdc(sdc_spec, var_names, var_patterns, start_time, end_time):
+    files = _sdc_list_files(start_time=start_time, end_time=end_time, **sdc_spec)
+    if not files:
+        raise ValueError("no files in this interval")
+
+    # Download in parallel, then parse one file at a time: parsing is CPU-bound
+    # and parallel parsing multiplies peak memory (about 60 MB per burst file).
+    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(files))) as executor:
+        paths = list(executor.map(lambda item: _sdc_fetch(*item), files))
+    chunks = []
+    for path in paths:
+        times, values = _extract_cdf(path, var_names, var_patterns, start_time, end_time)
+        if times is not None and values is not None and len(times):
+            chunks.append((times, values))
+    _trim_sdc_cache()
+    if not chunks:
+        raise ValueError("no samples in this interval")
+    return _concat_sorted(chunks)
+
+
+# When CDAWeb cannot be reached, skip it for a few minutes instead of paying
+# the connection timeout on every request.
+_CDAWEB_RETRY_AFTER = 300  # seconds
+_cdaweb_down_until = 0.0
+
+
+def _is_connection_failure(exc: Exception) -> bool:
+    return isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
+
+
+def _load_variable(cdaweb_dataset, sdc_spec, var_names, var_patterns, start_time, end_time):
+    """Load one variable from the preferred source, falling back to the other.
+
+    Returns (times, values, source_label).
+    """
+    sdc_spec = {k: (v.lower() if isinstance(v, str) else v) for k, v in sdc_spec.items()}
+    attempts = [
+        ('cdaweb', lambda: _load_via_cdaweb(cdaweb_dataset, var_names, var_patterns, start_time, end_time)),
+        ('sdc', lambda: _load_via_sdc(sdc_spec, var_names, var_patterns, start_time, end_time)),
+    ]
+    if sdc_spec.get('rate') == 'brst':
+        attempts.reverse()
+
+    global _cdaweb_down_until
+    errors = []
+    for source, attempt in attempts:
+        if source == 'cdaweb' and time.monotonic() < _cdaweb_down_until:
+            errors.append("CDAWeb: could not be reached a moment ago, skipped")
+            continue
+        try:
+            times, values = attempt()
+            return times, values, SOURCE_LABELS[source]
+        except Exception as e:
+            if source == 'cdaweb' and _is_connection_failure(e):
+                _cdaweb_down_until = time.monotonic() + _CDAWEB_RETRY_AFTER
+            reason = "could not be reached" if _is_connection_failure(e) else str(e)
+            errors.append(f"{SOURCE_LABELS[source]}: {reason}")
+    raise ValueError("; ".join(errors))
+
+
 def load_fgm_cdasws(
     trange: List[str],
     probe: str = '1',
@@ -411,6 +640,7 @@ def load_fgm_cdasws(
             
             df_lmn = pd.DataFrame(data_lmn, index=times_lmn, columns=['BL', 'BM', 'BN'])
             df_lmn.index.name = 'time'
+            df_lmn.attrs['source'] = df_gsm.attrs.get('source')
             
             # Calculate total field (should be invariant, match input)
             if 'Bt' in df_gsm.columns:
@@ -458,96 +688,22 @@ def _download_fgm_core(
     coord: str
 ) -> pd.DataFrame:
     """Core download logic for FGM data (uncached)."""
-    
-    try:
-        # Import check (used in helper threads)
-        import cdflib  # noqa: F401
-        from cdasws import CdasWs  # noqa: F401
-    except ImportError as e:
-        raise ImportError(f"Required modules not installed: {e}")
-    
-    # Initialize CDAWeb client
-    cdas = _get_cdas_client()
-    
-    # Construct dataset ID: MMS1_FGM_SRVY_L2
-    dataset = f"MMS{probe}_FGM_{data_rate.upper()}_{level.upper()}"
-    
-    # Variable name: mms1_fgm_b_gse_srvy_l2
-    var_name = f"mms{probe}_fgm_b_{coord}_{data_rate}_{level}"
-    epoch_var = f"Epoch"
-    
-    # Parse time range
     start_time = datetime.strptime(trange[0], '%Y-%m-%d %H:%M:%S')
     end_time = datetime.strptime(trange[1], '%Y-%m-%d %H:%M:%S')
-    
-    # Get the file URLs instead of data directly
-    try:
-        status_code, result = cdas.get_data_file(
-            dataset,
-            [var_name],
-            start_time,
-            end_time
-        )
-    except Exception as e:
-        raise ValueError(f"Failed to get file list from CDAWeb: {e}")
-    
-    if not result or 'FileDescription' not in result:
-        raise ValueError(f"No data files found for {dataset} in range {trange}")
-    
-    file_descriptions = result.get('FileDescription', [])
-    if not file_descriptions:
-        raise ValueError(f"No data files available for {dataset}")
 
-    
-    # Download and process CDF files in parallel
-    all_times = []
-    all_values = []
-    
-    # Use ThreadPoolExecutor for parallel downloads (max 4 workers to avoid overwhelming CDAWeb)
-    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(file_descriptions))) as executor:
-        # Submit all download tasks
-        future_to_file = {
-            executor.submit(
-                _download_and_process_cdf,
-                file_desc.get('Name'),
-                start_time,
-                end_time,
-                probe,
-                data_rate,
-                level,
-                coord,
-                var_name
-            ): file_desc
-            for file_desc in file_descriptions
-            if file_desc.get('Name')
-        }
-        
-        # Collect results as they complete
-        for future in as_completed(future_to_file):
-            times_filtered, values_filtered = future.result()
-            if times_filtered is not None and values_filtered is not None:
-                all_times.append(times_filtered)
-                all_values.append(values_filtered)
-    
-    if not all_times:
+    dataset = f"MMS{probe}_FGM_{data_rate.upper()}_{level.upper()}"
+    var_name = f"mms{probe}_fgm_b_{coord}_{data_rate}_{level}"
+    sdc_spec = dict(probe=probe, instrument='fgm', rate=data_rate, level=level, descriptor=None)
+
+    try:
+        times, values, source = _load_variable(dataset, sdc_spec, [var_name], [var_name], start_time, end_time)
+    except ValueError as e:
         raise ValueError(
-            f"No FGM data found for MMS{probe} ({data_rate}/{level}) "
-            f"in range {trange[0]} to {trange[1]}"
+            f"No FGM data for MMS{probe} ({data_rate}/{level}) "
+            f"in {trange[0]} to {trange[1]}. {e}"
         )
-    
-    # Concatenate all data
-    times = np.concatenate(all_times)
-    values = np.concatenate(all_values)
-    
-    # Sort by time
-    sort_idx = np.argsort(times)
-    times = times[sort_idx]
-    values = values[sort_idx]
-    
-    # Create DataFrame
-    datetime_index = pd.to_datetime(times)
-    
-    if len(values.shape) == 1:
+
+    if values.ndim == 1:
         columns = ['Bt']
         values = values.reshape(-1, 1)
     elif values.shape[1] == 3:
@@ -556,17 +712,13 @@ def _download_fgm_core(
         columns = ['Bx', 'By', 'Bz', 'Bt']
     else:
         columns = [f'B{i}' for i in range(values.shape[1])]
-    
-    df = pd.DataFrame(values, index=datetime_index, columns=columns)
+
+    df = pd.DataFrame(values, index=pd.DatetimeIndex(times), columns=columns)
     df.index.name = 'time'
-    
-    # Add magnitude if not present
     if 'Bt' not in df.columns and 'Bx' in df.columns:
         df['Bt'] = np.sqrt(df['Bx']**2 + df['By']**2 + df['Bz']**2)
-    
-    # Clean fill values
     df = df.replace(-1e31, np.nan)
-    
+    df.attrs['source'] = source
     return df
 
 
@@ -705,108 +857,38 @@ def _download_fpi_species(
     end_time: datetime
 ) -> Tuple[str, Optional[pd.DataFrame]]:
     """
-    Download and process FPI data for a single species (DIS or DES).
-    
+    Download and process FPI bulk velocity for one species (DIS or DES).
+
     Returns:
         Tuple of (label, DataFrame) or (label, None) on error
     """
-    try:
-        from cdasws import CdasWs
-    except ImportError as e:
-        warnings.warn(f"Required modules not installed: {e}")
-        return label, None
-
-    # Create a local client per thread (avoid shared-state issues)
-    cdas = CdasWs()
-    
-    # Dataset: MMS1_FPI_FAST_L2_DIS-MOMS or MMS1_FPI_FAST_L2_DES-MOMS
     dataset = f"MMS{probe}_FPI_{data_rate.upper()}_{level.upper()}_{species.upper()}-MOMS"
-    
-    # Variable: mms1_dis_bulkv_gse_fast or mms1_des_bulkv_gse_fast
     var_name = f"mms{probe}_{species}_bulkv_{coord}_{data_rate}"
-    
+    sdc_spec = dict(probe=probe, instrument='fpi', rate=data_rate, level=level,
+                    descriptor=f"{species}-moms")
     try:
-        status_code, result = cdas.get_data_file(
-            dataset,
-            [var_name],
-            start_time,
-            end_time
-        )
-    except Exception as e:
-        warnings.warn(f"Failed to get {label} data: {e}")
+        times, values, source = _load_variable(dataset, sdc_spec, [var_name], [var_name], start_time, end_time)
+    except ValueError as e:
+        warnings.warn(f"No {label} data: {e}")
         return label, None
-    
-    if not result or 'FileDescription' not in result:
-        warnings.warn(f"No {label} files found for {dataset}")
-        return label, None
-    
-    file_descriptions = result.get('FileDescription', [])
-    if not file_descriptions:
-        return label, None
-    
-    all_times = []
-    all_values = []
-    
-    var_names = [var_name]
-    var_patterns = [var_name]
 
-    # Download and process files in parallel for this species
-    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(file_descriptions))) as executor:
-        future_to_file = {
-            executor.submit(
-                _process_single_cdf_universal,
-                file_desc.get('Name'),
-                var_names,
-                var_patterns,
-                start_time,
-                end_time
-            ): file_desc
-            for file_desc in file_descriptions
-            if file_desc.get('Name')
-        }
-
-        for future in as_completed(future_to_file):
-            times_filtered, values_filtered = future.result()
-            if times_filtered is not None and values_filtered is not None:
-                all_times.append(times_filtered)
-                all_values.append(values_filtered)
-    
-    if not all_times:
-        warnings.warn(f"No {label} data found in time range")
-        return label, None
-    
-    # Concatenate and sort
-    times = np.concatenate(all_times)
-    values = np.concatenate(all_values)
-    sort_idx = np.argsort(times)
-    times = times[sort_idx]
-    values = values[sort_idx]
-    
-    # Create DataFrame
-    datetime_index = pd.to_datetime(times)
-    
-    if len(values.shape) == 1:
+    if values.ndim == 1:
         columns = ['Vt']
         values = values.reshape(-1, 1)
     elif values.shape[1] == 3:
         columns = ['Vx', 'Vy', 'Vz']
     else:
         columns = [f'V{i}' for i in range(values.shape[1])]
-    
-    df = pd.DataFrame(values, index=datetime_index, columns=columns)
+
+    df = pd.DataFrame(values, index=pd.DatetimeIndex(times), columns=columns)
     df.index.name = 'time'
-    
-    # Add magnitude if not present
     if 'Vt' not in df.columns and 'Vx' in df.columns:
         df['Vt'] = np.sqrt(df['Vx']**2 + df['Vy']**2 + df['Vz']**2)
-    
-    # Clean fill values
     df = df.replace(-1e31, np.nan)
-    
+    df.attrs['source'] = source
     return label, df
 
 
-@st.cache_data(show_spinner="Loading FPI data...")
 def load_fpi_cdasws(
     trange: List[str],
     probe: str = '1',
@@ -996,114 +1078,6 @@ INSTRUMENT_DATASET_MAP = {
 }
 
 
-def _process_single_cdf_universal(
-    file_url: str,
-    var_names: List[str],
-    var_patterns: List[str],
-    start_time: datetime,
-    end_time: datetime
-) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """
-    Download and process a single CDF file for universal loader.
-    
-    Returns:
-        Tuple of (times_filtered, values_filtered) or (None, None) on error
-    """
-    import cdflib
-    
-    session = _get_requests_session()
-    
-    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
-        tmp_path = tmp.name
-    
-    try:
-        # Download with streaming for memory efficiency
-        with session.get(file_url, stream=True, timeout=30) as response:
-            response.raise_for_status()
-            with open(tmp_path, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-        
-        cdf = cdflib.CDF(tmp_path)
-        
-        # Find epoch variable
-        epoch_data = None
-        info = cdf.cdf_info()
-        for zvar in getattr(info, 'zVariables', []):
-            if 'epoch' in zvar.lower():
-                try:
-                    epoch_data = cdf.varget(zvar)
-                    break
-                except:
-                    continue
-        
-        if epoch_data is None:
-            return None, None
-        
-        # Try each var pattern
-        field_data = None
-        for var_name in var_names:
-            try:
-                field_data = cdf.varget(var_name)
-                break
-            except:
-                continue
-        
-        # If still nothing, try to find a matching variable
-        if field_data is None:
-            for zvar in getattr(info, 'zVariables', []):
-                for pattern in var_patterns:
-                    # Simple pattern matching
-                    base = pattern.split('{')[0]
-                    if base and base in zvar.lower():
-                        try:
-                            test_data = cdf.varget(zvar)
-                            if test_data is not None and len(test_data) > 0:
-                                field_data = test_data
-                                break
-                        except:
-                            continue
-                if field_data is not None:
-                    break
-        
-        if field_data is None:
-            return None, None
-        
-        # Convert epoch to datetime - use encode for safe TT2000 conversion
-        times = cdflib.cdfepoch.encode(epoch_data)
-        times_np = np.array(times, dtype='datetime64[ns]')
-        
-        # Filter to time range
-        start_np = np.datetime64(start_time)
-        end_np = np.datetime64(end_time)
-        mask = (times_np >= start_np) & (times_np <= end_np)
-        
-        times_filtered = times_np[mask]
-        
-        # Handle multi-dimensional data (spectra -> mean over energy)
-        if len(field_data.shape) > 2:
-            # Average over energy dimension for spectra
-            field_data = np.nanmean(field_data, axis=tuple(range(1, len(field_data.shape)-1)))
-        
-        values_filtered = field_data[mask]
-        
-        if len(times_filtered) > 0:
-            return times_filtered, values_filtered
-        return None, None
-        
-    except Exception as e:
-        warnings.warn(f"Failed to process file {file_url}: {e}")
-        return None, None
-    finally:
-        # Clean up temp file
-        try:
-            os.unlink(tmp_path)
-        except:
-            pass
-        # Session is thread-local and reused; do not close here.
-
-
 def _download_cdf_and_extract(
     dataset: str,
     var_patterns: List[str],
@@ -1114,116 +1088,44 @@ def _download_cdf_and_extract(
     data_rate: str = 'srvy',
     level: str = 'l2',
     coord: str = 'gse',
-    datatype: str = ''
+    datatype: str = '',
+    instrument: str = ''
 ) -> pd.DataFrame:
-    """
-    Generic CDF download and extraction helper.
-    
-    Downloads CDF files from CDAWeb and extracts the specified variable.
-    Uses parallel downloads for improved performance when multiple files are available.
-    """
-    try:
-        # Import check (actual reading happens in helper threads)
-        from cdasws import CdasWs  # noqa: F401
-    except ImportError as e:
-        raise ImportError(f"Required modules not installed: {e}")
-    
-    cdas = _get_cdas_client()
-    
-    # Build variable names from patterns
-    var_names = []
-    for pattern in var_patterns:
-        var_name = pattern.format(
-            p=probe, r=data_rate.lower(), l=level.lower(), 
-            c=coord.lower(), t=datatype.lower()
-        )
-        var_names.append(var_name)
-    
-    # Try to get files
-    try:
-        status_code, result = cdas.get_data_file(
-            dataset,
-            var_names[:1],  # Request first pattern
-            start_time,
-            end_time
-        )
-    except Exception as e:
-        raise ValueError(f"Failed to get file list from CDAWeb for {dataset}: {e}")
-    
-    if not result or 'FileDescription' not in result:
-        raise ValueError(f"No data files found for {dataset}")
-    
-    file_descriptions = result.get('FileDescription', [])
-    if not file_descriptions:
-        raise ValueError(f"No data files available for {dataset}")
-    
-    all_times = []
-    all_values = []
-    
-    # Download and process CDF files in parallel
-    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(file_descriptions))) as executor:
-        # Submit all download tasks
-        future_to_file = {
-            executor.submit(
-                _process_single_cdf_universal,
-                file_desc.get('Name'),
-                var_names,
-                var_patterns,
-                start_time,
-                end_time
-            ): file_desc
-            for file_desc in file_descriptions
-            if file_desc.get('Name')
-        }
-        
-        # Collect results as they complete
-        for future in as_completed(future_to_file):
-            times_filtered, values_filtered = future.result()
-            if times_filtered is not None and values_filtered is not None:
-                all_times.append(times_filtered)
-                all_values.append(values_filtered)
-    
-    if not all_times:
-        raise ValueError(f"No data extracted from {dataset}")
-    
-    # Concatenate and sort
-    times = np.concatenate(all_times)
-    values = np.concatenate(all_values)
-    sort_idx = np.argsort(times)
-    times = times[sort_idx]
-    values = values[sort_idx]
-    
-    # Create DataFrame
-    datetime_index = pd.to_datetime(times)
-    
-    # Handle shape
-    if len(values.shape) == 1:
+    """Download one instrument variable (CDAWeb or SDC) into a DataFrame."""
+    var_names = [
+        pattern.format(p=probe, r=data_rate.lower(), l=level.lower(),
+                       c=coord.lower(), t=datatype.lower())
+        for pattern in var_patterns
+    ]
+    sdc_spec = dict(probe=probe, instrument=instrument, rate=data_rate, level=level,
+                    descriptor=datatype or None)
+    times, values, source = _load_variable(dataset, sdc_spec, var_names, var_patterns, start_time, end_time)
+
+    if values.ndim == 1:
         values = values.reshape(-1, 1)
-    
-    # Use provided columns or generate
     if values.shape[1] >= len(columns):
         cols = columns[:values.shape[1]]
     else:
         cols = columns + [f'col{i}' for i in range(len(columns), values.shape[1])]
-    
-    df = pd.DataFrame(values[:, :len(cols)], index=datetime_index, columns=cols)
-    df.index.name = 'time'
-    
-    # Clean fill values
-    df = df.replace(-1e31, np.nan)
-    df = df.replace(1e31, np.nan)
-    
-    # Add magnitude for vector data
+
+    values = values[:, :len(cols)]
+    if values.dtype.kind == 'f':
+        # ISTP fill value (-1e31): replace in place instead of copying the frame
+        values[np.abs(values) >= 1e30] = np.nan
+    columns_data = {c: values[:, i] for i, c in enumerate(cols)}
     if len(cols) >= 3 and cols[0] in ['Bx', 'Ex', 'X', 'Vx']:
         mag_col = 'Bt' if 'Bx' in cols else 'Et' if 'Ex' in cols else 'R' if 'X' in cols else 'Vt'
-        if mag_col not in df.columns:
-            df[mag_col] = np.sqrt(df.iloc[:, 0]**2 + df.iloc[:, 1]**2 + df.iloc[:, 2]**2)
-    
+        if mag_col not in columns_data:
+            columns_data[mag_col] = np.sqrt(np.einsum('ij,ij->i', values[:, :3], values[:, :3]))
+    df = pd.DataFrame(columns_data, index=pd.DatetimeIndex(times, name='time'), copy=False)
+    df.attrs['source'] = source
     return df
 
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
+# Not wrapped in st.cache_data: that would keep a second pickled copy of every
+# dataset in memory (hundreds of MB for burst SCM/EDP). Repeats are served by
+# the disk cache in CACHE_DIR instead.
 def load_mms_universal(
     instrument: str,
     trange: List[str],
@@ -1308,7 +1210,8 @@ def load_mms_universal(
             data_rate=data_rate,
             level=level,
             coord=coord,
-            datatype=datatype
+            datatype=datatype,
+            instrument=instrument
         )
         
         # Store metadata

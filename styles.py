@@ -1,767 +1,603 @@
 """
-styles.py - Dark SaaS Dashboard Theme
-=======================================
-Comprehensive visual overhaul: rounded shapes, pill buttons,
-card containers, sidebar navigation, and purple accent palette.
-Matches modern dark dashboard aesthetic.
+styles.py - MMS Turbulence Laboratory theme
+============================================
+Graphite neutrals for the chrome, one cobalt accent for the primary action
+and selection, mono readouts for physical quantities. The white
+publication-style Plotly figures carry the color; the chrome stays quiet.
 """
 
 import streamlit as st
 
 
+# --------------------------------------------------------------------------
+# Tokens
+# --------------------------------------------------------------------------
+# Graphite ramp (dark)
+BG_DEEP = "#0f0f10"      # sidebar
+BG_PAGE = "#141415"      # page
+BG_CARD = "#19191b"      # cards, expanders, forms, popovers
+BG_RAISED = "#232325"    # inputs, active rows
+HAIRLINE = "rgba(237, 237, 237, 0.08)"
+HAIRLINE_STRONG = "rgba(237, 237, 237, 0.14)"
+
+TEXT_PRIMARY = "#ededed"
+TEXT_SECONDARY = "#a1a1a6"
+TEXT_MUTED = "#85858b"
+
+# Cobalt accent: fill for the primary action (white text >= 4.5:1),
+# light tint for selection, links and focus on dark surfaces.
+ACCENT = "#3566d6"
+ACCENT_HOVER = "#2d58bd"
+ACCENT_INK = "#8aaef5"
+ACCENT_WASH = "rgba(53, 102, 214, 0.16)"
+FOCUS_RING = "0 0 0 2px rgba(138, 174, 245, 0.45)"
+
+NEGATIVE = "#e5484d"
+
+EASE = "cubic-bezier(0.22, 1, 0.36, 1)"
+MONO = "'Source Code Pro', ui-monospace, SFMono-Regular, Menlo, monospace"
+
+
 @st.cache_resource
 def _get_cached_css() -> str:
     """Return cached CSS string to avoid re-parsing on every rerun."""
-    return """
+    return f"""
     <style>
-    /* ==========================================================================
-       USING STREAMLIT DEFAULT FONTS (Source Sans Pro, Source Serif, Source Code)
-       No custom font imports - preserves default rendering
-       ========================================================================== */
+    /* ======================================================================
+       BASE
+       Streamlit default families (Source Sans / Source Code) are kept;
+       Source Code Pro is the mono partner for figures and units.
+       ====================================================================== */
+    .stApp {{
+        background: {BG_PAGE} !important;
+    }}
 
-    /* ==========================================================================
-       ROOT APPLICATION - DARK BACKGROUND
-       ========================================================================== */
-    .stApp {
-        background: #12121b !important;
-        background-attachment: fixed !important;
-    }
-    
-    /* App view container */
     .stApp > div,
     .stApp [data-testid="stAppViewContainer"],
     .stApp [data-testid="stAppViewContainer"] > div,
     .main .block-container,
-    [data-testid="stAppViewBlockContainer"] {
+    [data-testid="stAppViewBlockContainer"] {{
         background: transparent !important;
-        background-color: transparent !important;
-    }
-    
-    /* ==========================================================================
-       HEADER - TRANSPARENT
-       ========================================================================== */
-    header[data-testid="stHeader"],
-    .stApp header,
-    .stApp [data-testid="stHeader"] {
-        background: transparent !important;
-        background-color: transparent !important;
-    }
-    
-    /* ==========================================================================
-       SIDEBAR - DARK PANEL WITH REFINED STYLING
-       ========================================================================== */
-    section[data-testid="stSidebar"],
-    [data-testid="stSidebar"],
-    .stSidebar {
-        background: #1a1a2e !important;
-        background-color: #1a1a2e !important;
-        border-right: 1px solid rgba(255, 255, 255, 0.04) !important;
-        box-shadow: 4px 0 24px rgba(0, 0, 0, 0.3) !important;
-    }
-    
-    section[data-testid="stSidebar"] > div,
-    [data-testid="stSidebar"] > div,
-    [data-testid="stSidebarContent"],
-    [data-testid="stSidebarUserContent"] {
-        background: transparent !important;
-        background-color: transparent !important;
-    }
+    }}
 
-    /* Sidebar text */
-    section[data-testid="stSidebar"] *,
-    [data-testid="stSidebar"] p,
-    [data-testid="stSidebar"] span,
-    [data-testid="stSidebar"] label,
-    [data-testid="stSidebar"] h1,
-    [data-testid="stSidebar"] h2,
-    [data-testid="stSidebar"] h3,
-    [data-testid="stSidebar"] h4,
-    [data-testid="stSidebar"] h5 {
-        color: #a0a0b8 !important;
-    }
-    
-    /* ==========================================================================
-       GLOBAL TEXT COLOR
-       ========================================================================== */
+    header[data-testid="stHeader"],
+    .stApp [data-testid="stHeader"] {{
+        background: transparent !important;
+    }}
+
     .stApp,
-    .stApp *,
-    .stMarkdown,
-    .stMarkdown *,
-    .stText,
-    h1, h2, h3, h4, h5, h6,
-    p, span, label, div,
     .stApp p,
     .stApp span,
-    .stApp label {
-        color: #e4e4ed !important;
-    }
-    
-    /* Headers - bright white, heavier weight */
-    .stApp h1, .stApp h2, .stApp h3 {
-        color: #ffffff !important;
-        font-weight: 700 !important;
-        letter-spacing: -0.02em !important;
-    }
+    .stApp label,
+    .stApp li,
+    .stMarkdown,
+    .stText {{
+        color: {TEXT_PRIMARY};
+    }}
 
-    .stApp h1 {
-        font-size: 1.8rem !important;
-    }
-    
-    /* ==========================================================================
-       BUTTONS - PILL SHAPED WITH PURPLE GRADIENT
-       ========================================================================== */
-    /* Primary buttons */
-    .stButton > button[kind="primary"],
-    .stButton > button[data-testid="baseButton-primary"],
-    button[kind="primary"],
-    [data-testid="baseButton-primary"] {
-        background: linear-gradient(135deg, #7c3aed 0%, #9333ea 50%, #a855f7 100%) !important;
-        border: none !important;
-        border-radius: 12px !important;
-        color: #ffffff !important;
-        font-weight: 600 !important;
-        padding: 0.55rem 1.5rem !important;
-        box-shadow: 0 4px 15px rgba(124, 58, 237, 0.3), 0 1px 3px rgba(0,0,0,0.2) !important;
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
-        letter-spacing: 0.01em !important;
-        font-size: 0.9rem !important;
-    }
-    
-    .stButton > button[kind="primary"]:hover,
-    [data-testid="baseButton-primary"]:hover {
-        background: linear-gradient(135deg, #6d28d9 0%, #7c3aed 50%, #9333ea 100%) !important;
-        box-shadow: 0 6px 20px rgba(124, 58, 237, 0.45), 0 2px 6px rgba(0,0,0,0.3) !important;
-        transform: translateY(-1px) !important;
-    }
-    
-    /* Secondary/default buttons */
-    .stButton > button,
-    [data-testid="baseButton-secondary"] {
-        background: rgba(255, 255, 255, 0.04) !important;
-        border: 1px solid rgba(255, 255, 255, 0.1) !important;
-        border-radius: 12px !important;
-        color: #e4e4ed !important;
+    /* Page-level headings: hierarchy from size and color, not weight */
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5 {{
+        color: {TEXT_PRIMARY} !important;
         font-weight: 500 !important;
-        padding: 0.55rem 1.5rem !important;
-        transition: all 0.25s ease !important;
-        font-size: 0.9rem !important;
-    }
-    
-    .stButton > button:hover,
-    [data-testid="baseButton-secondary"]:hover {
-        background: rgba(124, 58, 237, 0.12) !important;
-        border-color: rgba(124, 58, 237, 0.3) !important;
-        color: #ffffff !important;
-    }
+        letter-spacing: 0 !important;
+    }}
+    .stApp h1 {{ font-size: 2rem !important; line-height: 1.15 !important; }}
+    .stApp h2 {{ font-size: 1.75rem !important; line-height: 1.15 !important; }}
+    .stApp h3 {{ font-size: 1.25rem !important; line-height: 1.3 !important; }}
+    .stApp h4 {{ font-size: 1.0625rem !important; }}
+    .stApp h5 {{ font-size: 0.9375rem !important; color: {TEXT_SECONDARY} !important; }}
 
-    /* Download button */
-    [data-testid="stDownloadButton"] > button {
-        background: rgba(124, 58, 237, 0.1) !important;
-        border: 1px solid rgba(124, 58, 237, 0.25) !important;
-        border-radius: 12px !important;
-    }
-
-    [data-testid="stDownloadButton"] > button:hover {
-        background: rgba(124, 58, 237, 0.2) !important;
-        border-color: rgba(124, 58, 237, 0.4) !important;
-    }
-
-    /* ==========================================================================
-       SELECT BOXES / DROPDOWNS - ROUNDED DARK
-       ========================================================================== */
-    .stSelectbox > div > div,
-    .stMultiSelect > div > div,
-    [data-baseweb="select"] > div {
-        background: #22223a !important;
-        background-color: #22223a !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 12px !important;
-        min-height: 44px !important;
-    }
-
-    .stSelectbox > div > div:hover,
-    [data-baseweb="select"] > div:hover {
-        border-color: rgba(124, 58, 237, 0.3) !important;
-    }
-
-    .stSelectbox > div > div:focus-within,
-    [data-baseweb="select"] > div:focus-within {
-        border-color: rgba(124, 58, 237, 0.5) !important;
-        box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.15) !important;
-    }
-    
-    /* Dropdown menus */
-    [data-baseweb="popover"],
-    [data-baseweb="menu"],
-    [data-baseweb="popover"] > div {
-        background: #1e1e34 !important;
-        background-color: #1e1e34 !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 14px !important;
-        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5) !important;
-        overflow: hidden !important;
-    }
-    
-    [data-baseweb="menu"] li,
-    [role="option"] {
-        background: transparent !important;
-        border-radius: 8px !important;
-        margin: 2px 6px !important;
-        transition: background 0.15s ease !important;
-    }
-    
-    [data-baseweb="menu"] li:hover,
-    [role="option"]:hover {
-        background: rgba(124, 58, 237, 0.15) !important;
-    }
-
-    /* ==========================================================================
-       TEXT INPUTS / NUMBER INPUTS - ROUNDED DARK
-       ========================================================================== */
-    .stTextInput > div > div > input,
-    .stNumberInput > div > div > input,
-    [data-testid="stTextInput"] input,
-    [data-testid="stNumberInput"] input {
-        background: #22223a !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 12px !important;
-        color: #e4e4ed !important;
-        padding: 0.5rem 0.75rem !important;
-    }
-
-    .stTextInput > div > div > input:focus,
-    .stNumberInput > div > div > input:focus {
-        border-color: rgba(124, 58, 237, 0.5) !important;
-        box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.15) !important;
-    }
-
-    /* Number input step buttons */
-    .stNumberInput > div > div > div > button {
-        background: rgba(255, 255, 255, 0.04) !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 8px !important;
-        color: #a0a0b8 !important;
-    }
-    
-    .stNumberInput > div > div > div > button:hover {
-        background: rgba(124, 58, 237, 0.15) !important;
-        border-color: rgba(124, 58, 237, 0.3) !important;
-        color: #ffffff !important;
-    }
-
-    /* Date input */
-    [data-testid="stDateInput"] > div > div > input,
-    .stDateInput > div > div > input {
-        background: #22223a !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 12px !important;
-        color: #e4e4ed !important;
-    }
-
-    /* Time input select */
-    [data-testid="stTimeInput"] [data-baseweb="select"] > div {
-        background: #22223a !important;
-        border-radius: 12px !important;
-    }
-    
-    /* ==========================================================================
-       RADIO BUTTONS - SEGMENTED PILL CONTROLS
-       ========================================================================== */
-    .stRadio > div {
-        background: transparent !important;
-    }
-
-    /* Segmented control wrapper (horizontal radio) */
-    .stRadio [role="radiogroup"] {
-        gap: 4px !important;
-    }
-
-    .stRadio [role="radiogroup"] label {
-        background: rgba(255, 255, 255, 0.03) !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        border-radius: 10px !important;
-        padding: 6px 16px !important;
-        transition: all 0.2s ease !important;
-        cursor: pointer !important;
-    }
-
-    .stRadio [role="radiogroup"] label:hover {
-        background: rgba(124, 58, 237, 0.1) !important;
-        border-color: rgba(124, 58, 237, 0.25) !important;
-    }
-
-    /* Active/selected radio - purple filled */
-    .stRadio [role="radiogroup"] label[data-checked="true"],
-    .stRadio [role="radiogroup"] label:has(input:checked) {
-        background: rgba(124, 58, 237, 0.2) !important;
-        border-color: rgba(124, 58, 237, 0.4) !important;
-    }
-    
-    /* Radio input circles - purple */
-    .stRadio [role="radiogroup"] input[type="radio"] {
-        accent-color: #7c3aed !important;
-    }
-
-    /* Checkbox */
-    .stCheckbox {
-        background: transparent !important;
-    }
-
-    .stCheckbox [data-testid="stCheckbox"] span[role="checkbox"] {
-        border-radius: 6px !important;
-    }
-
-    /* ==========================================================================
-       SLIDERS - PURPLE TRACK
-       ========================================================================== */
-    .stSlider > div {
-        background: transparent !important;
-    }
-
-    /* Slider track */
-    .stSlider [data-testid="stSlider"] > div > div > div {
-        background: rgba(255, 255, 255, 0.08) !important;
-    }
-
-    .stSlider [data-baseweb="slider"] [role="slider"] {
-        background: #7c3aed !important;
-        border-color: #7c3aed !important;
-        box-shadow: 0 2px 8px rgba(124, 58, 237, 0.4) !important;
-    }
-
-    /* Sidebar spacing */
-    section[data-testid="stSidebar"] [data-testid="stSlider"] {
-        margin-bottom: -0.35rem !important;
-    }
-    section[data-testid="stSidebar"] [data-testid="stNumberInput"] {
-        margin-top: -0.15rem !important;
-    }
-
-    /* ==========================================================================
-       TOGGLE / SWITCH
-       ========================================================================== */
-    [data-testid="stCheckbox"] label span[data-testid="stCheckbox"] {
-        border-radius: 6px !important;
-    }
-
-    /* ==========================================================================
-       FILE UPLOADER - ROUNDED DARK DROPZONE
-       ========================================================================== */
-    [data-testid="stFileUploader"],
-    [data-testid="stFileUploader"] > div,
-    [data-testid="stFileUploader"] section,
-    [data-testid="stFileUploaderDropzone"] {
-        background: #1e1e34 !important;
-        background-color: #1e1e34 !important;
-        border: 2px dashed rgba(124, 58, 237, 0.2) !important;
-        border-radius: 16px !important;
-    }
-    
-    [data-testid="stFileUploader"]:hover > div,
-    [data-testid="stFileUploaderDropzone"]:hover {
-        background: rgba(124, 58, 237, 0.06) !important;
-        border-color: rgba(124, 58, 237, 0.35) !important;
-    }
-    
-    /* Browse button in uploader */
-    [data-testid="stFileUploader"] button {
-        background: linear-gradient(135deg, #7c3aed 0%, #9333ea 100%) !important;
-        border: none !important;
-        border-radius: 10px !important;
-        color: #ffffff !important;
-        font-weight: 600 !important;
-    }
-
-    /* ==========================================================================
-       EXPANDERS - DARK ROUNDED CARDS
-       ========================================================================== */
-    [data-testid="stExpander"] {
-        background: #1e1e34 !important;
-        border: 1px solid rgba(255, 255, 255, 0.05) !important;
-        border-radius: 16px !important;
-        overflow: hidden !important;
-    }
-
-    .streamlit-expanderHeader,
-    [data-testid="stExpander"] summary {
-        background: transparent !important;
-        border: none !important;
-        border-radius: 16px !important;
-        padding: 12px 16px !important;
-        font-weight: 600 !important;
-    }
-
-    [data-testid="stExpander"] summary:hover {
-        background: rgba(124, 58, 237, 0.06) !important;
-    }
-    
-    .streamlit-expanderContent,
-    [data-testid="stExpander"] > div > div {
-        background: transparent !important;
-        border: none !important;
-        border-top: 1px solid rgba(255, 255, 255, 0.04) !important;
-        padding: 12px 16px !important;
-    }
-    
-    /* ==========================================================================
-       METRICS - DARK CARD TILES
-       ========================================================================== */
-    [data-testid="stMetric"],
-    [data-testid="stMetricValue"],
-    [data-testid="metric-container"] {
-        background: #1e1e34 !important;
-        border: 1px solid rgba(255, 255, 255, 0.05) !important;
-        border-radius: 16px !important;
-        padding: 1.1rem 1.2rem !important;
-    }
-
-    /* Bento Box Common Styles */
-    .metric-box,
-    .specs-box,
-    .science-objectives {
-        background: #1e1e34;
-        border: 1px solid rgba(255, 255, 255, 0.05);
-        border-radius: 16px;
-        padding: 20px;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-
-    .metric-box:hover,
-    .specs-box:hover,
-    .science-objectives:hover {
-        transform: translateY(-2px);
-        border-color: rgba(124, 58, 237, 0.3);
-        box-shadow: 0 8px 25px rgba(0, 0, 0, 0.3);
-    }
-
-    .metric-value {
-        font-size: 2.5rem;
-        font-weight: 700;
-        background: linear-gradient(135deg, #ffffff 0%, #a78bfa 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        margin-bottom: 4px;
-    }
-
-    .metric-label {
-        font-size: 0.85rem;
-        color: rgba(248, 250, 252, 0.5) !important;
-        line-height: 1.4;
-    }
-
-    .specs-box h4,
-    .science-objectives h4 {
-        margin-top: 0;
-        margin-bottom: 12px;
-        color: #c4b5fd !important;
-        font-size: 1.1rem;
-        border-bottom: 1px solid rgba(255,255,255,0.06);
-        padding-bottom: 8px;
-    }
-
-    .specs-box ul,
-    .science-objectives ul {
-        list-style-type: none;
-        padding-left: 0;
-        margin: 0;
-        flex-grow: 1;
-    }
-
-    .specs-box li,
-    .science-objectives li {
-        margin-bottom: 8px;
-        font-size: 0.9rem;
-        color: rgba(248, 250, 252, 0.7) !important;
-        padding-left: 14px;
-        position: relative;
-    }
-
-    .specs-box li::before,
-    .science-objectives li::before {
-        content: "•";
-        color: #7c3aed;
-        position: absolute;
-        left: 0;
-        font-weight: bold;
-    }
-    
-    [data-testid="stMetric"] label {
-        color: rgba(248, 250, 252, 0.45) !important;
-    }
-    
-    [data-testid="stMetric"] [data-testid="stMetricValue"] {
-        color: #ffffff !important;
-        background: transparent !important;
-        border: none !important;
-        font-weight: 700 !important;
-    }
-    
-    /* ==========================================================================
-       TABS - ROUNDED SEGMENTED STYLE
-       ========================================================================== */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 4px !important;
-        background: rgba(255, 255, 255, 0.02) !important;
-        border-radius: 14px !important;
-        padding: 4px !important;
-        border: 1px solid rgba(255, 255, 255, 0.04) !important;
-    }
-
-    .stTabs [data-baseweb="tab"] {
-        border-radius: 10px !important;
-        padding: 8px 20px !important;
-        font-weight: 500 !important;
-        transition: all 0.2s ease !important;
-        color: #a0a0b8 !important;
-        border: none !important;
-    }
-
-    .stTabs [data-baseweb="tab"]:hover {
-        background: rgba(124, 58, 237, 0.08) !important;
-        color: #ffffff !important;
-    }
-
-    .stTabs [aria-selected="true"] {
-        background: rgba(124, 58, 237, 0.2) !important;
-        color: #ffffff !important;
-        font-weight: 600 !important;
-    }
-
-    /* Tab underline - hide default, we use background fill instead */
-    .stTabs [data-baseweb="tab-highlight"] {
-        display: none !important;
-    }
-
-    .stTabs [data-baseweb="tab-border"] {
-        display: none !important;
-    }
-
-    /* ==========================================================================
-       DIVIDERS
-       ========================================================================== */
-    hr, .stDivider {
-        border: none !important;
-        height: 1px !important;
-        background: rgba(255, 255, 255, 0.04) !important;
-    }
-    
-    /* ==========================================================================
-       ALERTS / INFO BOXES
-       ========================================================================== */
-    .stAlert,
-    [data-testid="stAlert"] {
-        background: #1e1e34 !important;
-        border-radius: 14px !important;
-        border: 1px solid rgba(255, 255, 255, 0.05) !important;
-    }
-    
-    /* ==========================================================================
-       MAIN CONTAINER WIDTH
-       ========================================================================== */
-    .block-container {
-        max-width: 95% !important;
-        padding: 2rem !important;
-    }
-    
-    /* ==========================================================================
-       DATA CONFIG CONTAINER - DARK CARD PANEL
-       ========================================================================== */
-    .data-config-container {
-        max-width: 900px !important;
-        margin: 0 auto !important;
-        background: #1e1e34 !important;
-        border-radius: 20px !important;
-        padding: 32px 36px !important;
-        border: 1px solid rgba(255, 255, 255, 0.05) !important;
-        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2) !important;
-    }
-    
-    .data-config-container h2,
-    .data-config-container h3 {
-        margin-top: 0 !important;
-    }
-
-    
-    /* ==========================================================================
-       GLASSMORPHIC ICONS - Dashboard Style
-       ========================================================================== */
-    .glass-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 48px;
-        height: 48px;
-        background: rgba(124, 58, 237, 0.12);
-        border: 1px solid rgba(124, 58, 237, 0.15);
-        border-radius: 14px;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        margin-bottom: 14px;
-        position: relative;
-        overflow: hidden;
-    }
-    
-    .glass-icon::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        background: linear-gradient(
-            135deg,
-            rgba(124, 58, 237, 0.1) 0%,
-            rgba(167, 139, 250, 0.08) 100%
-        );
-        opacity: 0;
-        transition: opacity 0.3s ease;
-        border-radius: inherit;
-    }
-    
-    .glass-icon:hover {
-        transform: translateY(-2px) scale(1.05);
-        border-color: rgba(124, 58, 237, 0.35);
-        box-shadow: 0 8px 20px rgba(124, 58, 237, 0.2);
-    }
-    
-    .glass-icon:hover::before {
-        opacity: 1;
-    }
-    
-    .glass-icon .material-icons,
-    .glass-icon span {
-        font-size: 24px !important;
-        color: #a78bfa !important;
-        -webkit-text-fill-color: #a78bfa !important;
-    }
-    
-    /* Smaller inline icon badge */
-    .glass-icon-sm {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 26px;
-        height: 26px;
-        background: rgba(124, 58, 237, 0.1);
-        border: 1px solid rgba(124, 58, 237, 0.12);
-        border-radius: 8px;
-        margin-right: 8px;
-        vertical-align: middle;
-    }
-    
-    .glass-icon-sm span {
-        font-size: 15px !important;
-        color: #a78bfa !important;
-        -webkit-text-fill-color: #a78bfa !important;
-    }
-
-    /* ==========================================================================
-       TOOLTIPS
-       ========================================================================== */
-    [data-testid="stTooltipIcon"] {
-        color: #a0a0b8 !important;
-    }
-
-    /* ==========================================================================
-       CAPTIONS - MUTED TEXT
-       ========================================================================== */
-    .stCaption, [data-testid="stCaptionContainer"] {
-        color: rgba(160, 160, 184, 0.7) !important;
-    }
-    .stCaption *, [data-testid="stCaptionContainer"] * {
-        color: rgba(160, 160, 184, 0.7) !important;
-    }
-
-    /* ==========================================================================
-       SCROLLBAR
-       ========================================================================== */
-    ::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
-    }
-    ::-webkit-scrollbar-track {
-        background: transparent;
-    }
-    ::-webkit-scrollbar-thumb {
-        background: rgba(124, 58, 237, 0.25);
-        border-radius: 3px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-        background: rgba(124, 58, 237, 0.4);
-    }
-
-    /* ==========================================================================
-       COLUMNS - CARD GAP SPACING
-       ========================================================================== */
-    [data-testid="stHorizontalBlock"] {
-        gap: 12px !important;
-    }
-
-    /* ==========================================================================
-       DIALOG / MODAL OVERRIDE
-       ========================================================================== */
-    [data-testid="stModal"] > div {
-        background: #1a1a2e !important;
-        border-radius: 20px !important;
-        border: 1px solid rgba(255, 255, 255, 0.06) !important;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5) !important;
-    }
-
-    /* ==========================================================================
-       SPINNER
-       ========================================================================== */
-    .stSpinner > div {
-        border-top-color: #7c3aed !important;
-    }
-
-    /* ==========================================================================
-       LINKS
-       ========================================================================== */
-    a {
-        color: #a78bfa !important;
-    }
-    a:hover {
-        color: #c4b5fd !important;
-    }
-
-    /* ==========================================================================
-       PROGRESS BAR
-       ========================================================================== */
-    .stProgress > div > div > div {
-        background: linear-gradient(90deg, #7c3aed, #a855f7) !important;
+    /* Figures and units read as instrument readouts */
+    .stApp code,
+    .mono {{
+        font-family: {MONO} !important;
+        font-variant-numeric: tabular-nums;
+    }}
+    .stApp code {{
+        background: {BG_RAISED} !important;
+        color: {TEXT_PRIMARY} !important;
         border-radius: 4px !important;
-    }
+        padding: 0 4px !important;
+    }}
 
-    /* ==========================================================================
-       MULTISELECT TAGS
-       ========================================================================== */
-    [data-baseweb="tag"] {
-        background: rgba(124, 58, 237, 0.15) !important;
-        border: 1px solid rgba(124, 58, 237, 0.25) !important;
+    em {{ font-style: normal; }}
+
+    /* ======================================================================
+       SIDEBAR
+       ====================================================================== */
+    section[data-testid="stSidebar"] {{
+        background: {BG_DEEP} !important;
+        border-right: 1px solid {HAIRLINE} !important;
+        box-shadow: none !important;
+    }}
+    section[data-testid="stSidebar"] > div,
+    [data-testid="stSidebarContent"],
+    [data-testid="stSidebarUserContent"] {{
+        background: transparent !important;
+    }}
+
+    section[data-testid="stSidebar"] p,
+    section[data-testid="stSidebar"] span,
+    section[data-testid="stSidebar"] label {{
+        color: {TEXT_SECONDARY} !important;
+    }}
+
+    /* Sidebar section labels: small, close to their own items */
+    section[data-testid="stSidebar"] h3 {{
+        font-size: 0.8125rem !important;
+        line-height: 1.25 !important;
+        font-weight: 500 !important;
+        color: {TEXT_MUTED} !important;
+        margin: 24px 0 8px 0 !important;
+        padding: 0 !important;
+    }}
+    section[data-testid="stSidebar"] h3 span {{
+        color: {TEXT_MUTED} !important;
+    }}
+
+    /* ======================================================================
+       BUTTONS
+       ====================================================================== */
+    .stButton > button,
+    [data-testid="stBaseButton-secondary"],
+    [data-testid="stDownloadButton"] > button,
+    [data-testid="stFormSubmitButton"] > button {{
+        background: {BG_RAISED} !important;
+        border: 1px solid {HAIRLINE_STRONG} !important;
         border-radius: 8px !important;
-    }
+        color: {TEXT_PRIMARY} !important;
+        font-weight: 500 !important;
+        min-height: 36px !important;
+        padding: 0 16px !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
+        transition: background-color 150ms {EASE}, border-color 150ms {EASE},
+                    color 150ms {EASE}, transform 120ms {EASE} !important;
+    }}
+    .stButton > button p,
+    [data-testid="stDownloadButton"] > button p {{
+        color: inherit !important;
+    }}
+    .stButton > button:hover,
+    [data-testid="stDownloadButton"] > button:hover,
+    [data-testid="stFormSubmitButton"] > button:hover {{
+        background: #2a2a2d !important;
+        border-color: rgba(237, 237, 237, 0.2) !important;
+        color: {TEXT_PRIMARY} !important;
+    }}
 
-    /* ==========================================================================
-       FORM BORDERS
-       ========================================================================== */
-    [data-testid="stForm"] {
-        background: #1e1e34 !important;
-        border: 1px solid rgba(255, 255, 255, 0.05) !important;
-        border-radius: 16px !important;
+    .stButton > button[kind="primary"],
+    [data-testid="stBaseButton-primary"],
+    [data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"] {{
+        background: {ACCENT} !important;
+        border: 1px solid {ACCENT} !important;
+        color: #ffffff !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+    }}
+    .stButton > button[kind="primary"]:hover,
+    [data-testid="stBaseButton-primary"]:hover {{
+        background: {ACCENT_HOVER} !important;
+        border-color: {ACCENT_HOVER} !important;
+    }}
+
+    .stButton > button:active,
+    [data-testid="stDownloadButton"] > button:active {{
+        transform: scale(0.98);
+    }}
+
+    .stButton > button:focus-visible,
+    [data-testid="stDownloadButton"] > button:focus-visible {{
+        box-shadow: {FOCUS_RING} !important;
+        outline: none !important;
+    }}
+
+    /* ======================================================================
+       INPUTS
+       ====================================================================== */
+    [data-baseweb="select"] > div,
+    [data-baseweb="input"],
+    [data-baseweb="base-input"],
+    .stTextInput input,
+    .stNumberInput input,
+    .stDateInput input {{
+        background: {BG_RAISED} !important;
+        border-color: {HAIRLINE} !important;
+        border-radius: 8px !important;
+        color: {TEXT_PRIMARY} !important;
+        font-variant-numeric: tabular-nums;
+    }}
+    [data-baseweb="select"] > div {{
+        border: 1px solid {HAIRLINE} !important;
+        min-height: 40px !important;
+        transition: border-color 150ms {EASE} !important;
+    }}
+    [data-baseweb="select"] > div:hover,
+    [data-baseweb="input"]:hover {{
+        border-color: {HAIRLINE_STRONG} !important;
+    }}
+    [data-baseweb="select"] > div:focus-within,
+    [data-baseweb="input"]:focus-within {{
+        border-color: {ACCENT_INK} !important;
+        box-shadow: {FOCUS_RING} !important;
+    }}
+
+    .stNumberInput button {{
+        background: {BG_RAISED} !important;
+        border: none !important;
+        color: {TEXT_SECONDARY} !important;
+    }}
+    .stNumberInput button:hover {{
+        background: #2a2a2d !important;
+        color: {TEXT_PRIMARY} !important;
+    }}
+
+    /* Dropdown menus */
+    [data-baseweb="popover"] > div,
+    [data-baseweb="menu"] {{
+        background: {BG_CARD} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 12px !important;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
+    }}
+    [data-baseweb="menu"] li,
+    [role="option"] {{
+        border-radius: 8px !important;
+        transition: background-color 120ms {EASE} !important;
+    }}
+    [data-baseweb="menu"] li:hover,
+    [role="option"]:hover,
+    [role="option"][aria-selected="true"] {{
+        background: {BG_RAISED} !important;
+    }}
+
+    /* Multiselect tags */
+    [data-baseweb="tag"] {{
+        background: {BG_RAISED} !important;
+        border: 1px solid {HAIRLINE_STRONG} !important;
+        border-radius: 6px !important;
+    }}
+    [data-baseweb="tag"] span {{
+        color: {TEXT_PRIMARY} !important;
+    }}
+
+    /* ======================================================================
+       RADIO AS SEGMENTED CONTROL
+       ====================================================================== */
+    .stRadio [role="radiogroup"] {{
+        gap: 4px !important;
+    }}
+    .stRadio [role="radiogroup"] label {{
+        background: transparent !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 8px !important;
+        padding: 4px 12px !important;
+        min-height: 32px;
+        cursor: pointer !important;
+        transition: background-color 150ms {EASE}, border-color 150ms {EASE} !important;
+    }}
+    .stRadio [role="radiogroup"] label:hover {{
+        background: {BG_RAISED} !important;
+    }}
+    .stRadio [role="radiogroup"] label:has(input:checked) {{
+        background: {ACCENT_WASH} !important;
+        border-color: rgba(138, 174, 245, 0.4) !important;
+    }}
+    .stRadio [role="radiogroup"] label:has(input:checked) p {{
+        color: {TEXT_PRIMARY} !important;
+    }}
+
+    /* ======================================================================
+       SLIDER, PROGRESS, SPINNER
+       ====================================================================== */
+    .stSlider [role="slider"] {{
+        background: {ACCENT} !important;
+        border-color: {ACCENT} !important;
+        box-shadow: none !important;
+    }}
+    .stSlider [role="slider"]:focus-visible {{
+        box-shadow: {FOCUS_RING} !important;
+    }}
+    [data-testid="stSliderThumbValue"],
+    [data-testid="stSliderTickBarMin"],
+    [data-testid="stSliderTickBarMax"] {{
+        font-family: {MONO} !important;
+        font-variant-numeric: tabular-nums;
+        color: {TEXT_MUTED} !important;
+    }}
+
+    .stProgress > div > div > div > div {{
+        background: {ACCENT} !important;
+    }}
+
+    .stSpinner > div {{
+        border-top-color: {ACCENT_INK} !important;
+    }}
+
+    /* ======================================================================
+       FILE UPLOADER
+       ====================================================================== */
+    [data-testid="stFileUploaderDropzone"] {{
+        background: {BG_CARD} !important;
+        border: 1px dashed {HAIRLINE_STRONG} !important;
+        border-radius: 12px !important;
+        transition: border-color 150ms {EASE} !important;
+    }}
+    [data-testid="stFileUploaderDropzone"]:hover {{
+        border-color: rgba(138, 174, 245, 0.5) !important;
+    }}
+
+    /* ======================================================================
+       SURFACES: EXPANDER, FORM, ALERT, METRIC, DIALOG
+       ====================================================================== */
+    [data-testid="stExpander"] details {{
+        background: {BG_CARD} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 12px !important;
+    }}
+    [data-testid="stExpander"] summary {{
+        border-radius: 12px !important;
+        transition: background-color 150ms {EASE} !important;
+    }}
+    [data-testid="stExpander"] summary:hover {{
+        background: {BG_RAISED} !important;
+    }}
+
+    [data-testid="stForm"] {{
+        background: {BG_CARD} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 12px !important;
         padding: 20px !important;
-    }
+    }}
+
+    [data-testid="stAlert"] > div {{
+        background: {BG_CARD} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 12px !important;
+        color: {TEXT_PRIMARY} !important;
+    }}
+
+    [data-testid="stMetric"] {{
+        background: {BG_CARD} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 12px !important;
+        padding: 16px 20px !important;
+    }}
+    [data-testid="stMetric"] label,
+    [data-testid="stMetricLabel"] p {{
+        color: {TEXT_SECONDARY} !important;
+        font-size: 0.8125rem !important;
+    }}
+    [data-testid="stMetricValue"],
+    [data-testid="stMetricValue"] div {{
+        color: {TEXT_PRIMARY} !important;
+        font-family: {MONO} !important;
+        font-weight: 500 !important;
+        font-variant-numeric: tabular-nums;
+    }}
+
+    div[role="dialog"] {{
+        background: {BG_PAGE} !important;
+        border: 1px solid {HAIRLINE} !important;
+        border-radius: 16px !important;
+    }}
+
+    /* ======================================================================
+       TABS
+       ====================================================================== */
+    .stTabs [data-baseweb="tab-list"] {{
+        gap: 4px !important;
+        border-bottom: 1px solid {HAIRLINE} !important;
+    }}
+    .stTabs [data-baseweb="tab"] {{
+        border-radius: 8px 8px 0 0 !important;
+        padding: 8px 16px !important;
+        color: {TEXT_SECONDARY} !important;
+        transition: color 150ms {EASE} !important;
+    }}
+    .stTabs [data-baseweb="tab"]:hover,
+    .stTabs [aria-selected="true"],
+    .stTabs [aria-selected="true"] p {{
+        color: {TEXT_PRIMARY} !important;
+    }}
+    .stTabs [data-baseweb="tab-highlight"] {{
+        background: {ACCENT_INK} !important;
+        height: 2px !important;
+    }}
+    .stTabs [data-baseweb="tab-border"] {{
+        display: none !important;
+    }}
+
+    /* ======================================================================
+       TEXT ROLES
+       ====================================================================== */
+    hr {{
+        border: none !important;
+        border-top: 1px solid {HAIRLINE} !important;
+        margin: 24px 0 !important;
+    }}
+
+    [data-testid="stCaptionContainer"],
+    [data-testid="stCaptionContainer"] * {{
+        color: {TEXT_MUTED} !important;
+    }}
+
+    [data-testid="stTooltipIcon"] svg {{
+        color: {TEXT_MUTED} !important;
+    }}
+
+    .stApp a {{
+        color: {ACCENT_INK} !important;
+        text-decoration: none;
+    }}
+    .stApp a:hover {{
+        text-decoration: underline;
+    }}
+
+    .stApp strong {{
+        font-weight: 600;
+    }}
+
+    /* Quiet note block, used for the subsampling note in the sidebar */
+    .lab-note {{
+        font-size: 0.8125rem;
+        line-height: 1.45;
+        padding: 8px 12px;
+        border: 1px solid {HAIRLINE};
+        border-radius: 8px;
+        background: {BG_CARD};
+        color: {TEXT_SECONDARY};
+    }}
+
+    /* Statistics table: labels left, tabular mono figures right */
+    table.lab-stats {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.875rem;
+        border: none !important;
+    }}
+    table.lab-stats td {{
+        border: none !important;
+        border-top: 1px solid {HAIRLINE} !important;
+        padding: 6px 0 !important;
+        color: {TEXT_SECONDARY} !important;
+        background: transparent !important;
+    }}
+    table.lab-stats tr:first-child td {{ border-top: none !important; }}
+    table.lab-stats td:last-child {{
+        text-align: right;
+        font-family: {MONO};
+        font-variant-numeric: tabular-nums;
+        color: {TEXT_PRIMARY} !important;
+    }}
+
+    /* ======================================================================
+       LAYOUT
+       ====================================================================== */
+    .block-container {{
+        max-width: 1600px !important;
+        padding: 32px 32px 64px 32px !important;
+    }}
+    [data-testid="stHorizontalBlock"] {{
+        gap: 16px !important;
+    }}
+
+    ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+    ::-webkit-scrollbar-track {{ background: transparent; }}
+    ::-webkit-scrollbar-thumb {{
+        background: rgba(237, 237, 237, 0.12);
+        border-radius: 4px;
+    }}
+    ::-webkit-scrollbar-thumb:hover {{
+        background: rgba(237, 237, 237, 0.2);
+    }}
+
+    /* ======================================================================
+       MISSION INFO DIALOG
+       ====================================================================== */
+    .mission-lede {{
+        max-width: 48rem;
+        font-size: 1rem;
+        line-height: 1.6;
+        color: {TEXT_SECONDARY};
+        margin: 0 0 24px 0;
+    }}
+    .mission-lede strong {{
+        color: {TEXT_PRIMARY};
+        font-weight: 500;
+    }}
+
+    .mission-figure {{
+        background: {BG_CARD};
+        border: 1px solid {HAIRLINE};
+        border-radius: 12px;
+        padding: 16px 20px;
+        height: 100%;
+    }}
+    .mission-figure .value {{
+        font-family: {MONO};
+        font-variant-numeric: tabular-nums;
+        font-size: 1.75rem;
+        line-height: 1;
+        font-weight: 500;
+        color: {TEXT_PRIMARY};
+        margin-bottom: 8px;
+    }}
+    .mission-figure .value .unit {{
+        font-size: 1rem;
+        color: {TEXT_SECONDARY};
+        margin-left: 4px;
+    }}
+    .mission-figure .label {{
+        font-size: 0.8125rem;
+        line-height: 1.4;
+        color: {TEXT_SECONDARY};
+    }}
+
+    .mission-section {{
+        background: {BG_CARD};
+        border: 1px solid {HAIRLINE};
+        border-radius: 12px;
+        padding: 20px;
+        margin-bottom: 16px;
+    }}
+    .mission-section h4 {{
+        font-size: 0.9375rem !important;
+        font-weight: 500 !important;
+        color: {TEXT_PRIMARY} !important;
+        margin: 0 0 12px 0 !important;
+        padding: 0 !important;
+    }}
+    .mission-section ul {{
+        list-style: none;
+        margin: 0;
+        padding: 0;
+    }}
+    .mission-section li {{
+        font-size: 0.875rem;
+        line-height: 1.5;
+        color: {TEXT_SECONDARY};
+        padding: 8px 0;
+        margin: 0;
+        border-top: 1px solid {HAIRLINE};
+    }}
+    .mission-section li:first-child {{
+        border-top: none;
+        padding-top: 0;
+    }}
+    .mission-section li strong {{
+        color: {TEXT_PRIMARY};
+        font-weight: 500;
+    }}
+    .mission-section li a {{
+        display: block;
+        margin-top: 4px;
+        font-family: {MONO};
+        font-size: 0.75rem;
+        color: {TEXT_MUTED} !important;
+    }}
+    .mission-section li a:hover {{
+        color: {ACCENT_INK} !important;
+    }}
+    .mission-section .grid-2 {{
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        column-gap: 24px;
+    }}
+    .mission-section .grid-2 li:nth-child(-n+2) {{
+        border-top: none;
+        padding-top: 0;
+    }}
+
+    [data-testid="stImageCaption"],
+    [data-testid="caption"] {{
+        color: {TEXT_MUTED} !important;
+        font-size: 0.8125rem !important;
+    }}
     </style>
     """
 
 
 def apply_custom_css():
-    """
-    Apply Dark SaaS Dashboard theme.
-    Uses cached CSS string for performance.
-    """
+    """Apply the MMS Lab theme. Uses a cached CSS string for performance."""
     st.markdown(_get_cached_css(), unsafe_allow_html=True)
 
 
