@@ -1,78 +1,51 @@
-# MMS Turbulence Laboratory 
+# MMS Turbulence Lab
 
-**Time series processing for space plasma physics.**
+Load and analyse NASA Magnetospheric Multiscale (MMS) data in the browser: fields and particles, spectra, PDFs, PVI and energy spectrograms.
 
-The **MMS Turbulence Laboratory** is a specialized tool designed for the analysis of high-resolution magnetic field and plasma data from the **Magnetospheric Multiscale (MMS)** mission. It provides an interactive interface for slicing, visualizing, and calculating statistical properties of turbulence in the Earth's magnetosphere.
+Live app: https://mms-data-slicer.streamlit.app
 
-![MMS](https://upload.wikimedia.org/wikipedia/commons/thumb/a/a2/Magnetospheric_Multiscale_Mission.jpg/800px-Magnetospheric_Multiscale_Mission.jpg)
+## What it does
 
-##  Features
+- **Loads MMS level 2 data** (FSM: level 3) straight from the MMS Science Data Center at LASP, with NASA CDAWeb as a second source for survey data. The newest public data date is read from the SDC, so the date range is always current.
+- **Instruments:** FGM, SCM, FSM, EDP, EDI, FPI, HPCA, FEEPS, EIS and MEC, on all four spacecraft. Data rates, datatypes and variables follow the PySPEDAS MMS load routines, restricted to what the SDC publishes (see `catalog.py`).
+- **Time series** of field vectors, densities, temperatures and spacecraft potential, drawn with a min/max envelope so short spikes survive display subsampling.
+- **Energy spectrograms** for FEEPS, EIS, FPI and HPCA: omnidirectional spectra on a log energy axis.
+- **Power spectral density** (Welch) with one or two power-law fits for the inertial and kinetic ranges.
+- **PDFs and moments:** histograms and kernel density estimates, skewness, kurtosis and flatness.
+- **Partial variance of increments (PVI)** at any lag, with a threshold for intermittent structures.
+- **Orbit plots** of the four spacecraft in GSE, GSM, SM or GEO.
+- **Export** to CSV or text, or the original CDF files.
 
-### 1. Data Retrieval & Management
--   **Automated Downloader**: Seamless integration with CDAWeb to search and download MMS Fluxgate Magnetometer (FGM) data (Burst and Fast modes).
--   **Local Caching**: Efficient file management to minimize repeated downloads.
+## Run locally
 
-### 2. Time Series Analysis
--   **Interactive Plotting**: High-performance visualization of magnetic field components ($B_x, B_y, B_z, |B|$) using `plotly`.
--   **Subsampling**: Dynamic data thinning for responsive UI interaction without losing local extrema.
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+streamlit run main.py
+```
 
-### 3. Power Spectral Density (PSD)
--   **Welch's Method**: Robust estimation of spectral density.
--   **Spectral Index Fitting**: Physics fitting algorithms (Savitzky-Golay smoothing + Sliding Decade window) to determine inertial range slopes (e.g., -5/3 Kolmogorov).
--   **Publication-Ready Exports**: Clean data plots with standardized metadata.
+Python 3.14 needs numpy 2.3 or newer (pinned in `requirements.txt`).
 
-### 4. PDF & Statistical Moments
--   **Probability Density Functions**: Analyze the distribution of the components.
--   **Advanced Visualization**:
-    -   Dual view: Histograms and Kernel Density Estimation (KDE).
-    -   Multiple Kernels: Gaussian, Tophat, Epanechnikov, Cosine, etc.
--   **Higher-Order Stats**: Real-time calculation of Mean, Variance, Skewness, and Kurtosis.
+## Notes on the data
 
-##  Installation
+- Burst data exist only for selected intervals. The form lists the burst segments that cover the chosen window before you load.
+- FEEPS and EIS omnidirectional spectra are the median over the working telescopes, which is robust to a single bad eye. The FEEPS integral channel is removed. Flat-field corrections are not applied, so use PySPEDAS for publication-grade energetic particle spectra.
+- FEEPS survey files are large (90 to 250 MB per day); the first load of a day takes a while, later loads use the local file cache.
+- LMN coordinates for FGM come from minimum variance analysis of the loaded interval.
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/your-username/mms-turbulence-lab.git
-    cd mms-turbulence-lab
-    ```
+## Files
 
-2.  **Create a virtual environment:**
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
-    ```
+| File | Purpose |
+| --- | --- |
+| `main.py` | Streamlit app: data form, analysis pages, export |
+| `catalog.py` | Instruments, data rates, datatypes, variables and units |
+| `downloader.py` | SDC and CDAWeb download, CDF reading, disk cache, data availability |
+| `physics.py` | PSD, statistics, PVI |
+| `plots.py` | Plotly figures, spectrograms, orbit plots |
+| `styles.py` | Theme |
+| `mission_svg.py` | Diagrams in the mission dialog |
 
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
+## Acknowledgements
 
-    *Requires `streamlit`, `numpy`, `pandas`, `scipy`, `plotly`, and `pyspedas`.*
-
-##  Usage
-
-1.  **Load Data**: Use the main page to select MMS Probe, Instrument (FGM), Date, Time, and Mode.
-2.  **Slice**: Use the time slider to focus on specific burst intervals.
-3.  **Analyze**: Switch between tabs (Time Series, PSD, PDF) to perform specific analyses.
-4.  **Export**: Use the export button to save the data.
-
-##  Future Roadmap
-
-The tool is being actively developed into a comprehensive suite for turbulence and reconnection analysis:
-
-*   **Advanced Spectral Analysis:**
-    *   Full **PSD** (Power Spectral Density) and **ESD** (Energy Spectral Density) integration.
-    *   Wavelet transforms for time-frequency localization.
-*   **Structure Detection:**
-    *   Automated prediction of **Reconnection** events.
-    *   Identification of **Electron Diffusion Regions (EDR)** using geometric and kinetic signatures.
-*   **Intermittency Analysis:**
-    *   **Scale-dependent analysis** (analysis in scale $\tau$).
-    *   Investigation of **Flatness**, Skewness, and Kurtosis as functions of scale.
-*   **Plasma parameters**: 
-    *   **Electron and Ion density, temperature, velocity** ($n_e, n_i$), ($T_e, T_i$), ($v_e, v_i$).
-    *   **Electron and Ion pressure** ($P_e, P_i$).
-    *   **Electron and Ion beta** ($\beta_e, \beta_i$).
-*   **Orbit Visualization**: 3D trajectory plots of the MMS formation.
-
----
+This work relies on the efforts of the whole MMS team, including instrument development, science operations and the Science Data Center at the University of Colorado. Mission overview: Burch et al. (2016), Space Sci. Rev., doi:10.1007/s11214-015-0164-9.

@@ -491,6 +491,57 @@ def _get_cached_css() -> str:
     }}
 
     /* ======================================================================
+       DATA FORM
+       ====================================================================== */
+    .lede {{
+        max-width: 46rem;
+        font-size: 1rem;
+        line-height: 1.6;
+        color: {TEXT_SECONDARY};
+        margin: -4px 0 20px 0;
+    }}
+    .form-step {{
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 1rem;
+        font-weight: 500;
+        color: {TEXT_PRIMARY};
+        margin: 28px 0 8px 0;
+    }}
+    .form-step-n {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 1px solid {HAIRLINE_STRONG};
+        font-family: {MONO};
+        font-size: 0.75rem;
+        color: {TEXT_SECONDARY};
+    }}
+    .form-note {{
+        text-align: center;
+        margin-top: 8px;
+        font-size: 0.8125rem;
+        color: {TEXT_MUTED};
+    }}
+    .ack {{
+        margin-top: 48px;
+        padding-top: 16px;
+        border-top: 1px solid {HAIRLINE};
+        text-align: center;
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        color: {TEXT_MUTED};
+    }}
+    .ack a {{
+        display: block;
+        margin-top: 4px;
+    }}
+
+    /* ======================================================================
        MISSION INFO DIALOG
        ====================================================================== */
     .mission-lede {{
@@ -585,6 +636,68 @@ def _get_cached_css() -> str:
     .mission-section .grid-2 li:nth-child(-n+2) {{
         border-top: none;
         padding-top: 0;
+    }}
+
+    .mission-diagrams {{
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin: 16px 0 0 0;
+    }}
+    .mission-diagrams figure {{
+        margin: 0 0 16px 0;
+        display: flex;
+        flex-direction: column;
+    }}
+    .mission-svg {{
+        width: 100%;
+        height: auto;
+        display: block;
+        font-family: inherit;
+    }}
+    .mission-section figcaption {{
+        margin-top: 12px;
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        color: {TEXT_MUTED};
+    }}
+    .mission-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.875rem;
+    }}
+    .mission-table th {{
+        text-align: left;
+        font-weight: 500;
+        font-size: 0.8125rem;
+        color: {TEXT_MUTED};
+        padding: 0 12px 8px 0;
+        border-bottom: 1px solid {HAIRLINE_STRONG};
+    }}
+    .mission-table td {{
+        padding: 8px 12px 8px 0;
+        color: {TEXT_SECONDARY};
+        border-bottom: 1px solid {HAIRLINE};
+        vertical-align: top;
+    }}
+    .mission-table tr:last-child td {{
+        border-bottom: none;
+    }}
+    .mission-table td:first-child {{
+        color: {TEXT_PRIMARY};
+        font-weight: 500;
+        white-space: nowrap;
+    }}
+    .mission-table td:nth-child(3),
+    .mission-table td:nth-child(4) {{
+        font-family: {MONO};
+        font-size: 0.8125rem;
+        white-space: nowrap;
+    }}
+    @media (max-width: 720px) {{
+        .mission-diagrams, .mission-section .grid-2 {{
+            grid-template-columns: 1fr;
+        }}
     }}
 
     [data-testid="stImageCaption"],

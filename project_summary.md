@@ -3,7 +3,7 @@
 ## 1. Executive Overview
 The **MMS Turbulence Laboratory** is a specialized Python-based application designed for the high-resolution analysis of space plasma turbulence using data from NASA's **Magnetospheric Multiscale (MMS)** mission. It serves as a bridge between raw telemetry and publication-quality physical insight, focusing on magnetic field fluctuations, spectral properties, and intermittent structures in the Earth's magnetosphere.
 
-The application is built on **Streamlit** for the frontend, with a heavily optimized backend leveraging **SciPy**, **NumPy**, and **PySPEDAS** for signal processing and coordinate transformations.
+The application is built on **Streamlit** for the frontend, with a backend built on **SciPy**, **NumPy** and **cdflib**. Instrument products follow the PySPEDAS MMS load routines (see `catalog.py`) but are read directly from the CDF files.
 
 ---
 
@@ -13,7 +13,7 @@ The application is built on **Streamlit** for the frontend, with a heavily optim
 *   **Frontend**: Streamlit (Reactive web framework).
 *   **Visualization**: Plotly (Interactive GPU-accelerated charts).
 *   **Computation**: NumPy (Vectorized operations), SciPy (Signal processing/Statistics), Pandas (Time-series management).
-*   **Data Retrieval**: `cdasws` (NASA CDAWeb API) and `cdflib` (CDF file parsing).
+*   **Data Retrieval**: MMS Science Data Center file API (LASP), `cdasws` (NASA CDAWeb API) and `cdflib` (CDF file parsing).
 
 ### 2.2 Performance Optimizations
 The application implements a multi-layered optimization strategy to handle high-cadence MMS data (up to 128Hz or more):

@@ -94,21 +94,22 @@ def _subsample_df(df, target_pts: int):
 
 @st.dialog("MMS mission", width="large")
 def view_mission_modal():
-    """Display MMS mission details in a dialog. Styles live in styles.py."""
+    """MMS mission details. Styles live in styles.py, diagrams in mission_svg.py."""
+    from mission_svg import orbit_svg, formation_svg
 
     st.markdown("""
     <p class="mission-lede">
         NASA's Magnetospheric Multiscale mission studies <strong>magnetic reconnection</strong>, the process
-        that converts magnetic energy into particle kinetic energy and heat. It is the first mission built
-        to resolve the electron diffusion region at its own scale.
+        that converts magnetic energy into particle energy and heat. Four identical spacecraft, launched on
+        13 March 2015, fly close enough to resolve the electron diffusion region at its own scale.
     </p>
     """, unsafe_allow_html=True)
 
     figures = [
-        ("4", "", "Spacecraft in a tetrahedral formation"),
-        ("10", "km", "Minimum separation, electron scale"),
-        ("30", "ms", "Electron moments, FPI burst"),
-        ("25", "", "Sensors, 11 instruments per spacecraft"),
+        ("4", "", "Identical spacecraft in a tetrahedron"),
+        ("7", "km", "Closest spacing flown, 2016"),
+        ("30", "ms", "Electron distributions, FPI burst"),
+        ("8192", "/s", "Field samples, SCM and EDP burst"),
     ]
     for col, (value, unit, label) in zip(st.columns(4), figures):
         unit_html = f'<span class="unit">{unit}</span>' if unit else ""
@@ -118,45 +119,55 @@ def view_mission_modal():
             unsafe_allow_html=True,
         )
 
-    st.markdown("<div style='height:16px'></div>", unsafe_allow_html=True)
+    st.markdown(f"""
+    <div class="mission-diagrams">
+        <figure class="mission-section">
+            <h4>Orbit</h4>
+            {orbit_svg()}
+            <figcaption>Elliptical orbit at 28° inclination, perigee 1.2 R<sub>E</sub>. Phase 1 crossed the dayside
+            magnetopause; phase 2 raised apogee into the magnetotail. Distances to scale.</figcaption>
+        </figure>
+        <figure class="mission-section">
+            <h4>Formation</h4>
+            {formation_svg()}
+            <figcaption>The tetrahedron is resized for each science phase. Spin-stabilized at 3 rpm,
+            so survey particle data come once per spin or faster.</figcaption>
+        </figure>
+    </div>
+    """, unsafe_allow_html=True)
 
-    col_specs, col_obj = st.columns(2)
+    st.markdown("""
+    <div class="mission-section">
+        <h4>Instruments in this app</h4>
+        <table class="mission-table">
+            <thead><tr><th>Instrument</th><th>Measures</th><th>Survey</th><th>Burst</th></tr></thead>
+            <tbody>
+                <tr><td>FGM</td><td>DC magnetic field</td><td>8 to 16 /s</td><td>128 /s</td></tr>
+                <tr><td>SCM</td><td>AC magnetic field, waves</td><td>32 /s</td><td>8192 /s</td></tr>
+                <tr><td>FSM</td><td>FGM and SCM merged, DC to kHz (L3)</td><td></td><td>8192 /s</td></tr>
+                <tr><td>EDP</td><td>Electric field, spacecraft potential</td><td>32 /s</td><td>8192 /s</td></tr>
+                <tr><td>EDI</td><td>Electric field and E×B drift from electron beams</td><td>sparse</td><td>sparse</td></tr>
+                <tr><td>FPI</td><td>Ion and electron moments and spectra, 10 eV to 30 keV</td><td>4.5 s</td><td>150 / 30 ms</td></tr>
+                <tr><td>HPCA</td><td>Ion composition H⁺, He⁺, He⁺⁺, O⁺, 1 eV to 40 keV</td><td>10 s</td><td>10 s</td></tr>
+                <tr><td>FEEPS</td><td>Energetic electrons and ions, tens to hundreds of keV</td><td>2.5 s</td><td>0.3 s</td></tr>
+                <tr><td>EIS</td><td>Energetic ion composition by time of flight</td><td>2.5 s</td><td>0.6 s</td></tr>
+                <tr><td>MEC</td><td>Position, velocity, field-model coordinates</td><td>30 s</td><td></td></tr>
+            </tbody>
+        </table>
+    </div>
+    """, unsafe_allow_html=True)
 
-    with col_specs:
-        st.markdown("""
-        <div class="mission-section">
-            <h4>Mission specifications</h4>
-            <ul>
-                <li><strong>Orbit</strong> Highly elliptical Earth orbit, dayside and nightside phases</li>
-                <li><strong>Formation</strong> Adjustable tetrahedron, 10 to 400 km, to resolve 3D structure</li>
-                <li><strong>Spin</strong> Spin-stabilized at 3 rpm</li>
-                <li><strong>Goal</strong> The microphysics of reconnection: decoupling and acceleration</li>
-            </ul>
-        </div>
-        """, unsafe_allow_html=True)
-        st.image("assets/mms_formation.jpg", caption="MMS formation (NASA SVS)", width="stretch")
-
-    with col_obj:
-        st.markdown("""
-        <div class="mission-section">
-            <h4>Science objectives</h4>
-            <ul>
-                <li><strong>Reconnection physics</strong> What starts and stops it, and how field lines break and reconnect</li>
-                <li><strong>Particle acceleration</strong> How particles are heated and accelerated to high energies</li>
-                <li><strong>Turbulence</strong> The role of turbulence in the reconnection process</li>
-                <li><strong>Diffusion region</strong> The structure of the electron diffusion region (EDR)</li>
-            </ul>
-        </div>
-        <div class="mission-section">
-            <h4>Instrument suite</h4>
-            <ul>
-                <li><strong>Fields</strong> <span class="mono">1000 Hz</span> · FGM magnetic, EDP electric, SCM waves, EDI</li>
-                <li><strong>Plasma</strong> FPI DES/DIS at <span class="mono">30/150 ms</span>, HPCA ion composition (H⁺, He⁺, O⁺)</li>
-                <li><strong>Energetic particles</strong> FEEPS electrons, EIS ions</li>
-            </ul>
-        </div>
-        """, unsafe_allow_html=True)
-        st.image("assets/mms_spacecraft.jpg", caption="MMS spacecraft instrument layout", width="stretch")
+    st.markdown("""
+    <div class="mission-section">
+        <h4>Science objectives</h4>
+        <ul class="grid-2">
+            <li><strong>Reconnection physics</strong> What starts and stops it, and how field lines break and reconnect</li>
+            <li><strong>Particle acceleration</strong> How particles are heated and accelerated to high energies</li>
+            <li><strong>Turbulence</strong> The role of turbulence in reconnection, and reconnection inside turbulence</li>
+            <li><strong>Diffusion region</strong> The structure of the electron diffusion region (EDR)</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
 
     # Each entry is a peer-reviewed MMS result; links resolve via DOI.
     st.markdown("""
@@ -224,466 +235,284 @@ def cached_stats(data):
 # Main Application
 # ============================================================================
 
-# MMS Instrument catalog with descriptions
-MMS_INSTRUMENTS = {
-    "Fluxgate Magnetometer (FGM)": {
-        "key": "fgm", "active": True,
-        "desc": "Load data from the MMS fluxgate magnetometer"
-    },
-    "Fast Plasma Investigation (FPI)": {
-        "key": "fpi", "active": True,
-        "desc": "Load data from the MMS Fast Plasma Investigation (FPI)"
-    },
-    "Search Coil Magnetometer (SCM)": {
-        "key": "scm", "active": True,
-        "desc": "Load data from the MMS Search Coil Magnetometer (SCM)"
-    },
-
-    "Electric Field Double Probe (EDP)": {
-        "key": "edp", "active": True,
-        "desc": "Load data from the MMS Electric field Double Probes (EDP) instrument"
-    },
-    "Electron Drift Instrument (EDI)": {
-        "key": "edi", "active": True,
-        "desc": "Load data from the MMS Electron Drift Instrument (EDI)"
-    },
-    "Fly's Eye Energetic Particle Sensor (FEEPS)": {
-        "key": "feeps", "active": True,
-        "desc": "Load data from the MMS Fly's Eye Energetic Particle Sensor (FEEPS)"
-    },
-
-    "Hot Plasma Composition Analyzer (HPCA)": {
-        "key": "hpca", "active": True,
-        "desc": "Load data from the MMS Hot Plasma Composition Analyzer (HPCA)"
-    }
-}
+# Instrument choices, rates, datatypes and variables live in catalog.py
+from catalog import INSTRUMENTS, SPECIES_LABELS, RATE_LABELS, coords_for, quantities_for, resolve
 
 
-# Instrument parameter configuration for PySPEDAS
-# Defines available rates, levels, and datatypes for each instrument
-INSTRUMENT_CONFIG = {
-    "fgm": {
-        "rates": ["SRVY", "BRST", "FAST", "SLOW"],
-        "levels": ["L2", "L1B", "QL"],
-        "types": [],  # datatype not used for FGM
-        "has_coord": True,
-        "coords": ["GSM", "GSE", "LMN"]
-    },
-    "fpi": {
-        "rates": ["FAST", "BRST"],
-        "levels": ["L2", "QL", "L1B"],
-        "types": ["DIS-MOMS", "DES-MOMS", "DIS-MOMSAUX", "DES-MOMSAUX", 
-                  "DIS-DIST", "DES-DIST", "DIS-PARTMOMS", "DES-PARTMOMS"],
-        "has_coord": True,
-        # FPI L2 moments carry bulk velocity in GSE and DBCS only
-        "coords": ["GSE", "DBCS"]
-    },
-    "scm": {
-        "rates": ["SRVY", "BRST", "FAST", "SLOW"],
-        "levels": ["L2", "L1B"],
-        "types": ["SCSRVY", "SCB", "SCF", "SCHB", "SCS", "SCM", "CAL"],
-        "has_coord": False,
-        "coords": []
-    },
 
-    "edp": {
-        "rates": ["FAST", "SRVY", "SLOW", "BRST"],  # Default: fast per PySPEDAS
-        "levels": ["L2", "L1B", "QL"],
-        "types": ["DCE", "DCV", "ACE", "HMFE"],  # Default: dce
-        "has_coord": False,
-        "coords": []
-    },
-    "edi": {
-        "rates": ["SRVY", "FAST", "SLOW"],
-        "levels": ["L2", "QL"],
-        "types": ["EFIELD", "AMB"],
-        "has_coord": False,
-        "coords": []
-    },
-    "feeps": {
-        "rates": ["SRVY", "BRST"],
-        "levels": ["L2", "L1B"],
-        "types": ["ELECTRON", "ION"],
-        "has_coord": False,
-        "coords": []
-    },
+@st.cache_data(show_spinner=False, ttl=3600)
+def _latest_public_date(probe, instrument, rate, level, descriptor):
+    """Newest public file date for a product, from the MMS SDC (checked hourly)."""
+    from downloader import sdc_latest_date
+    try:
+        return sdc_latest_date(probe, instrument, rate, level, descriptor)
+    except Exception:
+        return None
 
-    "hpca": {
-        "rates": ["SRVY", "BRST"],
-        "levels": ["L2"],
-        "types": ["MOMENTS", "ION"],
-        "has_coord": False,
-        "coords": []
-    },
-    "mec": {
-        "rates": ["SRVY", "BRST"],
-        "levels": ["L2"],
-        "types": ["EPHT89Q", "EPHT89D", "EPHTS04D"],
-        "has_coord": False,
-        "coords": []
-    },
-}
+
+@st.cache_data(show_spinner=False, ttl=600)
+def _files_in_window(probe, instrument, rate, level, descriptor, start, end):
+    from downloader import sdc_files_in_window
+    try:
+        return sdc_files_in_window(probe, instrument, rate, level, descriptor, start, end)
+    except Exception:
+        return None
+
+
+def _sync_end_date():
+    """Moving the start date moves the end date to the same day."""
+    st.session_state["end_date"] = st.session_state["start_date"]
+
+
+def _time_range_inputs(latest: str = None):
+    """Start/end date and time inputs; returns (start_dt, end_dt)."""
+    from datetime import date, time as dtime, datetime, timedelta
+    first_day = date(2015, 9, 1)
+    today = date.today()
+    if "start_date" not in st.session_state:
+        try:
+            default = datetime.strptime(latest, "%Y-%m-%d").date() if latest else today - timedelta(days=40)
+        except ValueError:
+            default = today - timedelta(days=40)
+        st.session_state["start_date"] = default
+        st.session_state["end_date"] = default
+        st.session_state["start_time"] = dtime(12, 0)
+        st.session_state["end_time"] = dtime(12, 30)
+
+    t1, t2, t3, t4 = st.columns(4)
+    t1.date_input("Start date", key="start_date", min_value=first_day, max_value=today,
+                  format="YYYY-MM-DD", on_change=_sync_end_date)
+    t2.time_input("Start time (UTC)", key="start_time", step=60)
+    t3.date_input("End date", key="end_date", min_value=first_day, max_value=today, format="YYYY-MM-DD")
+    t4.time_input("End time (UTC)", key="end_time", step=60)
+    start = datetime.combine(st.session_state["start_date"], st.session_state["start_time"])
+    end = datetime.combine(st.session_state["end_date"], st.session_state["end_time"])
+    return start, end
+
+
+def _duration_text(start, end) -> str:
+    seconds = int((end - start).total_seconds())
+    if seconds <= 0:
+        return ""
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return " ".join(p for p in (f"{h} h" if h else "", f"{m} min" if m else "", f"{s} s" if s else "") if p)
+
+
+def _step(number: int, title: str):
+    st.markdown(f"<div class='form-step'><span class='form-step-n'>{number}</span>{title}</div>",
+                unsafe_allow_html=True)
 
 
 def render_data_loader():
-    """Render the main page data configuration wizard."""
-    
-
-    # Main title
-    st.markdown("## Magnetospheric Multiscale (MMS) Turbulence Lab")
-    
-    # Restructured Intro Section
-    st.info(
-        """
-        *   **Multi-instrument data** Load and plot MMS time series (FGM, FPI, SCM and more) from NASA CDAWeb, the MMS Science Data Center or your own CDF files
-        *   **Spectral analysis** Power spectral density with dual-slope fits across the inertial and kinetic ranges
-        *   **Orbits** 2D projections of the MMS1 to MMS4 trajectories in several coordinate systems
-        *   **Turbulence statistics** PDFs, moments and PVI for intermittency and coherent structures
-        """
+    """Main page: what the app does, then the data form."""
+    st.markdown("## MMS Turbulence Lab")
+    st.markdown(
+        "<p class='lede'>Load magnetic field, electric field and particle data from NASA's "
+        "Magnetospheric Multiscale mission, then study it with spectra, PDFs and PVI. "
+        "Data come from the MMS Science Data Center and CDAWeb.</p>",
+        unsafe_allow_html=True,
     )
 
-    st.markdown("### Data configuration")
-    st.caption("Choose a data source and the download parameters")
-    
-    # "What this app does" info box
+    mode = st.segmented_control(
+        "Start with", ["Load MMS data", "Plot orbits", "Upload CDF files"],
+        default="Load MMS data", key="start_mode", label_visibility="collapsed",
+    ) or "Load MMS data"
 
-    
-    st.markdown("")  # Spacer
-    
-    # Data source selection
-    data_source = st.radio(
-        "Data source",
-        ["Download from NASA archives", "Upload own .CDF files"],
-        horizontal=True,
-        label_visibility="collapsed"
-    )
-    
-    st.divider()
-    
-    if data_source == "Download from NASA archives":
+    if mode == "Load MMS data":
         render_nasa_download_form()
+    elif mode == "Plot orbits":
+        render_orbit_form()
     else:
         render_upload_form()
-    
-    # Acknowledgments footer
-    st.markdown("---")
+
     st.markdown(
         """
-        <div style="text-align: center; color: #85858b; font-size: 0.8125rem; line-height: 1.5; padding: 16px 0;">
-            Acknowledgments. This work relies on efforts of the entire MMS mission team, 
-            including development, science operations, and the Science Data Center at the University of Colorado.<br>
-            <a href="http://doi.org/10.1007/s11214-015-0164-9" target="_blank">
-                J.L. Burch et al., Space Sci Rev (2016) — Mission Overview
-            </a>
+        <div class="ack">
+            This work relies on the efforts of the whole MMS team, including instrument development,
+            science operations and the Science Data Center at the University of Colorado.
+            <a href="https://doi.org/10.1007/s11214-015-0164-9" target="_blank">Burch et al. 2016, Space Sci. Rev.</a>
         </div>
         """,
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
-
-
 
 
 def render_nasa_download_form():
-    """Render the NASA CDAWeb download configuration form."""
-    
-    # Check if cdasws is available
+    """Three steps: instrument, product, time range. Options come from catalog.py."""
     try:
-        from downloader import check_cdasws_available, load_fgm_cdasws, load_fpi_cdasws, format_trange
-        cdasws_ok = check_cdasws_available()
+        from downloader import check_cdasws_available
+        if not check_cdasws_available():
+            raise ImportError
     except ImportError:
-        cdasws_ok = False
-    
-    if not cdasws_ok:
-        st.error("**Required module not installed.** Run: `pip install cdasws cdflib`")
+        st.error("Required modules are missing. Run `pip install cdasws cdflib`")
         return
-    
-    # Analysis Type Selection
-    st.markdown("### Analysis type")
-    try:
-        # Try new segmented control (Streamlit 1.39+)
-        analysis_type = st.segmented_control(
-            "Mode",
-            ["Time Series Analysis", "Orbit Plots"],
-            selection_mode="single",
-            default="Time Series Analysis"
-        )
-        if not analysis_type: analysis_type = "Time Series Analysis"
-    except AttributeError:
-        # Fallback
-        analysis_type = st.radio(
-            "Mode",
-            ["Time Series Analysis", "Orbit Plots"],
-            horizontal=True,
-            label_visibility="collapsed"
-        )
 
-    # Instrument selection (Only for Time Series)
-    if analysis_type == "Time Series Analysis":
-        st.markdown("### Instrument")
-        
-        instrument_name = st.selectbox(
-            "MMS instrument",
-            list(MMS_INSTRUMENTS.keys()),
-            index=0,
-            help="FGM: Magnetic field (nT) | FPI: Plasma moments (density, velocity) | SCM: AC magnetic fluctuations | EDP: Electric field"
+    # --- 1. Instrument -------------------------------------------------------
+    _step(1, "Instrument and spacecraft")
+    c_inst, c_probe = st.columns([3, 1])
+    with c_inst:
+        inst_key = st.selectbox(
+            "Instrument", list(INSTRUMENTS), key="inst_key",
+            format_func=lambda k: INSTRUMENTS[k].name,
         )
-        
-        instrument_info = MMS_INSTRUMENTS[instrument_name]
-        instrument_key = instrument_info["key"]
-        is_active = instrument_info["active"]
-        instrument_desc = instrument_info.get("desc", "")
-        
-        # Display instrument description from dictionary
-        if instrument_desc:
-            st.caption(f"*{instrument_desc}*")
+    inst = INSTRUMENTS[inst_key]
+    with c_probe:
+        probe = st.selectbox("Spacecraft", ["1", "2", "3", "4"], key="probe",
+                             format_func=lambda p: f"MMS{p}",
+                             help="The four spacecraft fly in a tetrahedron, typically 10 to 160 km apart")
+    st.caption(inst.desc)
+
+    # --- 2. Product ----------------------------------------------------------
+    _step(2, "Data product")
+    rates = list(inst.rates)
+    n_slots = (1 + (inst_key == 'fpi' or any(len(v) > 1 for v in inst.rates.values()))
+               + any(len(q) > 1 for q in inst.quantities.values())
+               + any(len(v) > 1 for v in inst.species.values())
+               + any(len(c) > 1 for c in inst.coords.values()))
+    cols = st.columns(max(n_slots, 3))
+    with cols[0]:
+        rate = st.selectbox("Data rate", rates, key=f"rate_{inst_key}",
+                            format_func=lambda r: RATE_LABELS.get(r, r.upper()),
+                            help=inst.rate_help or None)
+    datatypes = inst.rates[rate]
+    col_i = 1
+    datatype = datatypes[0]
+    if inst_key == 'fpi':
+        with cols[col_i]:
+            datatype = st.selectbox(
+                "Species", [''] + datatypes, key="fpi_species",
+                format_func=lambda d: {'': 'Ions and electrons', 'dis-moms': 'Ions (DIS)',
+                                       'des-moms': 'Electrons (DES)'}[d],
+                help=inst.datatype_help or None)
+        col_i += 1
+    elif len(datatypes) > 1:
+        with cols[col_i]:
+            datatype = st.selectbox("Datatype", datatypes, key=f"dt_{inst_key}_{rate}",
+                                    format_func=str.upper, help=inst.datatype_help or None)
+        col_i += 1
+
+    quantities = quantities_for(inst, datatype or 'dis-moms')
+    quantity = quantities[0] if quantities else ''
+    if len(quantities) > 1:
+        with cols[col_i]:
+            quantity = st.selectbox("Quantity", quantities, key=f"q_{inst_key}_{datatype}")
+        col_i += 1
+
+    species_opts = inst.species.get(datatype, [])
+    species = species_opts[0] if species_opts else ''
+    if len(species_opts) > 1:
+        with cols[col_i]:
+            species = st.selectbox("Species", species_opts, key=f"sp_{inst_key}_{datatype}",
+                                   format_func=lambda s: SPECIES_LABELS.get(s, s))
+        col_i += 1
+
+    coord_opts = coords_for(inst, quantity)
+    coord = coord_opts[0] if coord_opts else ''
+    if len(coord_opts) > 1 and col_i < len(cols):
+        with cols[col_i]:
+            coord = st.selectbox(
+                "Coordinates", coord_opts, key=f"c_{inst_key}_{quantity}", format_func=str.upper,
+                help="GSE: X to the Sun, Z to ecliptic north. GSM: X to the Sun, Z along the dipole. "
+                     "DSL/DBCS: spacecraft spin frames. LMN: minimum variance frame computed from this interval.")
+
+    descriptor = datatype or ('dis-moms' if inst_key == 'fpi' else None)
+    sdc_id = inst.sdc_id or inst.key
+    level = inst.level
+    file_stem = "_".join(p for p in (f"mms{probe}", sdc_id, rate, level, descriptor or "") if p)
+    latest = _latest_public_date(probe, sdc_id, rate, level, descriptor)
+    st.caption(
+        f"Files `{file_stem}` · level {level.upper()} (the public science level)"
+        + (f" · newest public file {latest}" if latest else "")
+    )
+
+    # --- 3. Time range -------------------------------------------------------
+    _step(3, "Time range")
+    start, end = _time_range_inputs(latest)
+    notes = []
+    duration = _duration_text(start, end)
+    if end <= start:
+        st.error("The end must be after the start")
     else:
-        # Default for Orbit Plots
-        instrument_key = 'fgm'
+        notes.append(f"Duration {duration}")
+        if latest and start.strftime("%Y-%m-%d") > latest:
+            notes.append(f"no public {inst.short} {rate.upper()} data after {latest} yet")
+        else:
+            tags = _files_in_window(probe, sdc_id, rate, level, descriptor, start, end)
+            if tags is not None:
+                if not tags:
+                    notes.append("no files cover this window")
+                elif rate == 'brst':
+                    times = ", ".join(t[11:16] for t in tags[:6]) + (" …" if len(tags) > 6 else "")
+                    notes.append(f"{len(tags)} burst segment{'s' if len(tags) != 1 else ''} in this window, starting {times}")
+        st.caption(" · ".join(notes))
+
+    if st.button(f"Load {inst.short} data", type="primary", width="stretch", disabled=end <= start):
+        trange = [start.strftime('%Y-%m-%d %H:%M:%S'), end.strftime('%Y-%m-%d %H:%M:%S')]
+        with st.spinner(f"Downloading MMS{probe} {inst.short} data"):
+            try:
+                from downloader import load_mms_universal, load_products
+                with _timed("Download", st.session_state.get("perf_telemetry", False)):
+                    if inst_key == 'fgm':
+                        datasets = load_mms_universal(instrument='fgm', trange=trange, probe=probe,
+                                                      data_rate=rate, level=level, coord=coord or 'gse')
+                        for df in datasets.values():
+                            df.attrs.update(kind='vector', label='B', unit='nT', coord=coord.upper())
+                    else:
+                        datasets = load_products(
+                            resolve(inst_key, probe, rate, datatype, quantity, species, coord or 'gse'), trange)
+                st.session_state.data = datasets
+                st.session_state.data_loaded = True
+                st.session_state.subsample_cache = {}
+                first = next(iter(datasets.values()))
+                st.session_state.download_info = {
+                    'probe': probe, 'data_rate': rate, 'level': level,
+                    'coord': first.attrs.get('coord') or (coord or '').upper(),
+                    'datatype': datatype or '', 'quantity': quantity, 'species': species,
+                    'trange': trange, 'instrument': inst.short,
+                    'sdc': ([dict(probe=probe, instrument='fgm', rate=rate, level=level, descriptor=None)]
+                            if inst_key == 'fgm' else
+                            [p.sdc for p in resolve(inst_key, probe, rate, datatype, quantity, species, coord or 'gse')]),
+                    'source': ", ".join(sorted({v.attrs.get('source') for v in datasets.values()
+                                                if v.attrs.get('source')})),
+                }
+                st.rerun()
+            except Exception as e:
+                st.error(f"Download failed. {e}")
+                if rate == 'brst':
+                    st.caption("Burst data exist only for selected intervals. The caption above the button "
+                               "lists the burst segments for this window.")
+    st.markdown("<div class='form-note'>Data stay in this session until you export them</div>",
+                unsafe_allow_html=True)
 
 
-    
-    # Time Range section
-    st.markdown("### Time range")
-    
-    # Show full data availability range
-    from utils import get_data_time_range, get_mms_dataset_id
-    dataset_id = get_mms_dataset_id('1', instrument_key, 'srvy' if instrument_key == 'fgm' else 'fast', 'l2')
-    start_avail, end_avail = get_data_time_range(dataset_id)
-    if start_avail and end_avail:
-        st.caption(f"Data available `{start_avail}` to `{end_avail}`")
-    
-    from datetime import date, time, timedelta, datetime
-    
-    # Parse dynamic data availability range from the instrument
-    if start_avail and end_avail:
-        try:
-            mms_min_date = datetime.strptime(start_avail, "%Y-%m-%d").date()
-            mms_max_date = datetime.strptime(end_avail, "%Y-%m-%d").date()
-        except ValueError:
-            # Fallback if parsing fails
-            mms_min_date = date(2015, 9, 1)
-            mms_max_date = date.today()
-    else:
-        # Fallback if no availability data
-        mms_min_date = date(2015, 9, 1)
-        mms_max_date = date.today()
-    
-    default_start = date.today() - timedelta(days=1)
-    default_end = date.today() - timedelta(days=1)
-    
-    # Clamp defaults to valid range
-    default_start = max(mms_min_date, min(default_start, mms_max_date))
-    default_end = max(mms_min_date, min(default_end, mms_max_date))
-    
-    t1, t2, t3, t4 = st.columns(4)
-    with t1:
-        start_date = st.date_input("Start date", value=default_start, min_value=mms_min_date, max_value=mms_max_date)
-    with t2:
-        start_time = st.time_input("Start time", value=time(12, 0))
-    with t3:
-        end_date = st.date_input("End date", value=default_end, min_value=mms_min_date, max_value=mms_max_date)
-    with t4:
-        end_time = st.time_input("End time", value=time(12, 30))
-
-    
-    
-    if analysis_type == "Time Series Analysis":
-        # Configuration section - dynamic based on instrument
-        st.markdown("### Configuration")
-        
-        # Get instrument-specific config
-        inst_config = INSTRUMENT_CONFIG.get(instrument_key, {})
-        rates = inst_config.get("rates", [])
-        levels = inst_config.get("levels", [])
-        types = inst_config.get("types", [])
-        has_coord = inst_config.get("has_coord", False)
-        coords = inst_config.get("coords", [])
-        
-        # Determine number of columns based on available options
-        col_count = 1  # Always have Probe
-        if rates: col_count += 1
-        if levels: col_count += 1
-        if types: col_count += 1
-        if has_coord and coords: col_count += 1
-        
-        cols = st.columns(col_count)
-        col_idx = 0
-        
-        # Probe (always shown)
-        with cols[col_idx]:
-            probe = st.selectbox(
-                "Probe", 
-                ['1', '2', '3', '4'], 
-                index=0,
-                help="MMS constellation spacecraft (1-4). Probes maintain ~10-160 km tetrahedron formation."
-            )
-        col_idx += 1
-        
-        # Data Rate (if available)
-        data_rate = None
-        if rates:
-            with cols[col_idx]:
-                # Build rate help text based on instrument
-                rate_help = {
-                    'fgm': "SRVY: 16 Hz survey | BRST: 128 Hz burst | FAST: 8 Hz | SLOW: 0.125 Hz",
-                    'fpi': "FAST: 4.5s (ions), 30ms (electrons) | BRST: 150ms (ions), 30ms (electrons)",
-                    'scm': "SRVY: 32 Hz | BRST: 8192 Hz (SCB mode)",
-                    'edp': "FAST: 32 Hz | BRST: 8192 Hz | SLOW: 8 Hz",
-                }.get(instrument_key, "Sampling rate mode")
-                data_rate_display = st.selectbox("Data rate", rates, index=0, help=rate_help)
-                data_rate = data_rate_display.lower()
-            col_idx += 1
-        
-        # Level (if available)
-        level = None
-        if levels:
-            with cols[col_idx]:
-                level_help = "L2: Science-quality calibrated data | L1B: Calibrated, uncorrected | QL: Quick-look (near real-time)"
-                level_display = st.selectbox("Level", levels, index=0, help=level_help)
-                level = level_display.lower()
-            col_idx += 1
-        
-        # Datatype (if available)
-        datatype = None
-        if types:
-            with cols[col_idx]:
-                # Build datatype help based on instrument
-                type_help = {
-                    'fpi': "DIS-MOMS: Ion moments (density, velocity) | DES-MOMS: Electron moments | DIST: Distribution functions",
-                    'scm': "SCSRVY: Survey AC magnetic field | SCB: Burst waveform | SCHB: High-frequency burst",
-                    'edp': "DCE: DC E-field (mV/m) | DCV: Spacecraft potential | ACE: AC E-field | HMFE: High-freq E-field",
-                }.get(instrument_key, "Data product type")
-                # Default to the product that exists at the chosen rate
-                type_idx = 0
-                if instrument_key == 'scm':
-                    wanted = 'SCB' if data_rate == 'brst' else 'SCSRVY'
-                    type_idx = next((i for i, t in enumerate(types) if t.upper() == wanted), 0)
-                datatype_display = st.selectbox("Datatype", types, index=type_idx, help=type_help)
-                datatype = datatype_display.lower()
-            col_idx += 1
-        
-        # Coordinates (if available for this instrument)
-        coord = None
-        if has_coord and coords:
-            with cols[col_idx]:
-                coord_help = "GSE: Geocentric Solar Ecliptic (X→Sun) | GSM: Geocentric Solar Magnetospheric (X→Sun, Z→dipole)"
-                coord_display = st.selectbox("Coordinates", coords, index=0, help=coord_help)
-                coord = coord_display.lower()
-        
-        st.markdown("")  # Spacer
-
-        
-        # Download button
-        if st.button(f"Load {instrument_key.upper()} data", type="primary", width="stretch"):
-            
-            trange = format_trange(start_date, start_time, end_date, end_time)
-            
-            with st.spinner(f"Downloading MMS{probe} {instrument_key.upper()} data"):
-                try:
-                    # Import universal loader
-                    from downloader import load_mms_universal
-                    
-                    # Call universal loader with all parameters
-                    with _timed("Download", st.session_state.get("perf_telemetry", False)):
-                        datasets = load_mms_universal(
-                            instrument=instrument_key,
-                            trange=trange,
-                            probe=probe,
-                            data_rate=data_rate if data_rate else 'srvy',
-                            level=level if level else 'l2',
-                            coord=coord if coord else 'gse',
-                            datatype=datatype if datatype else ''
-                        )
-                    
-                    st.session_state.data = datasets
-                    st.session_state.data_loaded = True
-                    st.session_state.download_info = {
-                        'probe': probe,
-                        'data_rate': data_rate if data_rate else '',
-                        'level': level if level else '',
-                        # SCM, EDP and EDI products are loaded in GSE
-                        'coord': coord.upper() if coord else ('GSE' if instrument_key in ('scm', 'edp', 'edi') else ''),
-                        'datatype': datatype if datatype else '',
-                        'trange': trange,
-                        'instrument': instrument_key.upper(),
-                        'source': ", ".join(sorted({
-                            getattr(v, 'attrs', {}).get('source') for v in datasets.values()
-                            if getattr(v, 'attrs', {}).get('source')
-                        }))
-                    }
-                    
-                    total_pts = sum(len(v) for v in st.session_state.data.values())
-                    st.success(f"Downloaded {total_pts:,} data points ({len(st.session_state.data)} dataset(s))")
-                    st.rerun()
-                    
-                except Exception as e:
-                    st.error(f"Download failed. {e}")
-                    if data_rate == 'brst':
-                        st.caption("Burst data exists only for selected intervals. Try survey (SRVY) data or check the burst segments for this day.")
-            
-        # Disclaimer Note (Time Series)
-        st.markdown(
-            "<div style='text-align: center; margin-top: 8px; font-size: 0.8125rem; color: #85858b;'>"
-            "Data stays in this session until you export it"
-            "</div>",
-            unsafe_allow_html=True
-        )
-
-    elif analysis_type == "Orbit Plots":
-        # Configuration for Orbits
-        st.markdown("### Orbit configuration")
-        
-        c_orb1, c_orb2 = st.columns(2)
-        with c_orb1:
-            # Uppercase options
-            plane = st.selectbox("Projection plane", ['XY', 'XZ', 'YZ'], index=0, help="Plane to project the 3D orbit onto.")
-        with c_orb2:
-            # Uppercase options
-            coord_sys = st.selectbox("Coordinates", ['GSE', 'GSM', 'SM', 'GEO'], index=0, help="Coordinate system for position data.")
-            
-        # Default probes as integers (will be handled by wrapper or logic)
-        probes = st.multiselect("Probes", [1, 2, 3, 4], default=[1, 2, 3, 4], help="Select which MMS probes to plot.")
-        
-        st.markdown("") # Spacer
-        
-        if st.button("Plot orbits", type="primary", width="stretch"):
-            if not probes:
-                st.error("Please select at least one spacecraft.")
-            else:
-                trange = format_trange(start_date, start_time, end_date, end_time)
-                
-                with st.spinner("Generating Orbit Plot..."):
-                    try:
-                        from plots import plot_mms_orbit_wrapper
-                        
-                        # Pass probes as comes (wrapper expects strings, but st.multiselect gives ints or strings?)
-                        # st.multiselect given options [1, 2, 3, 4] (ints) will return ints.
-                        # plot_mms_orbit_wrapper handles conversion to strings.
-                        
-                        fig = plot_mms_orbit_wrapper(
-                            trange=trange,
-                            probes=probes,
-                            plane=plane.lower(),
-                            coord=coord_sys.lower()
-                        )
-                        
-                        if fig:
-                            st.pyplot(fig)
-                            st.success("Orbit plot ready")
-                    except Exception as e:
-                        st.error(f"Orbit plot generation failed: {e}")
-            
-        # Disclaimer Note (Orbit Plots)
-        st.markdown(
-            "<div style='text-align: center; margin-top: 8px; font-size: 0.8125rem; color: #85858b;'>"
-            "Data stays in this session until you export it"
-            "</div>",
-            unsafe_allow_html=True
-        )
-
-    
-    # Footer disclaimer (centered) - removed as requested
-    st.markdown("")
+def render_orbit_form():
+    """Orbit projections of the four spacecraft from MEC ephemeris."""
+    _step(1, "Projection")
+    c1, c2 = st.columns(2)
+    plane = c1.selectbox("Projection plane", ['XY', 'XZ', 'YZ'], index=0)
+    coord_sys = c2.selectbox("Coordinates", ['GSE', 'GSM', 'SM', 'GEO'], index=0)
+    probes = st.multiselect("Spacecraft", [1, 2, 3, 4], default=[1, 2, 3, 4],
+                            format_func=lambda p: f"MMS{p}")
+    _step(2, "Time range")
+    latest = _latest_public_date('1', 'mec', 'srvy', 'l2', 'epht89q')
+    start, end = _time_range_inputs(latest)
+    if latest:
+        st.caption(f"Ephemeris (MEC) available to {latest}")
+    if st.button("Plot orbits", type="primary", width="stretch", disabled=end <= start):
+        if not probes:
+            st.error("Select at least one spacecraft")
+            return
+        trange = [start.strftime('%Y-%m-%d %H:%M:%S'), end.strftime('%Y-%m-%d %H:%M:%S')]
+        with st.spinner("Loading ephemeris"):
+            try:
+                from plots import plot_mms_orbit_wrapper
+                fig = plot_mms_orbit_wrapper(trange=trange, probes=probes,
+                                             plane=plane.lower(), coord=coord_sys.lower())
+                if fig:
+                    st.pyplot(fig)
+            except Exception as e:
+                st.error(f"Orbit plot failed. {e}")
 
 
 def render_upload_form():
@@ -949,17 +778,17 @@ def render_sidebar():
                         width="stretch"
                     )
                 else:
-                    # CDF export via PySPEDAS: fetched on request, then offered
-                    # for download. The result may be one CDF or a zip of several.
+                    # The original SDC files behind the dataset, fetched on request
+                    # (usually already in the file cache). One CDF or a zip of several.
                     dl_info = dict(st.session_state.get("download_info", {}))
                     export_key = repr(sorted(dl_info.items()))
                     prepared = st.session_state.get("cdf_export")
                     if not prepared or prepared.get("key") != export_key:
                         if st.button("Prepare CDF", width="stretch"):
                             try:
-                                from downloader import download_cdf_pyspedas
-                                with st.spinner("Fetching CDF files via PySPEDAS"):
-                                    cdf_path, cdf_name = download_cdf_pyspedas(dl_info)
+                                from downloader import export_sdc_files
+                                with st.spinner("Collecting the CDF files"):
+                                    cdf_path, cdf_name = export_sdc_files(dl_info.get('sdc', []), dl_info['trange'])
                                 with open(cdf_path, "rb") as f:
                                     st.session_state["cdf_export"] = {
                                         "key": export_key, "name": cdf_name, "bytes": f.read()
@@ -1006,6 +835,60 @@ def render_analysis(analysis_mode: str, subsample_pts: int):
 
 
 
+def _interval_title(probe, label, coord, index) -> str:
+    start_dt, end_dt = index[0], index[-1]
+    if start_dt.date() == end_dt.date():
+        parts = (f"MMS {probe}", label, coord, start_dt.strftime('%d %B %Y'),
+                 f"{start_dt.strftime('%H:%M:%S')} – {end_dt.strftime('%H:%M:%S')}")
+    else:
+        parts = (f"MMS {probe}", label, coord,
+                 f"{start_dt.strftime('%d %b %Y %H:%M')} – {end_dt.strftime('%d %b %Y %H:%M')}")
+    return " | ".join(p for p in parts if p)
+
+
+def _render_spectrogram(key, df, info):
+    """Energy-time spectrogram for particle instruments (FEEPS, EIS, FPI, HPCA)."""
+    from plots import plot_spectrogram, PLOTLY_CONFIG
+    probe = info.get('probe', '?')
+    unit = df.attrs.get('unit', '')
+    title = _interval_title(probe, key, '', df.index)
+    fig = plot_spectrogram(df, title=title, unit=unit,
+                           energy_unit=df.attrs.get('energy_unit', 'keV'),
+                           label=df.attrs.get('label', 'Flux'))
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    dt = np.median(np.diff(df.index.values[:10_000]).astype('int64')) / 1e9 if len(df) > 1 else float('nan')
+    note = ""
+    if key.startswith(('FEEPS', 'EIS')):
+        note = (" · omnidirectional: median over the working telescopes, robust to a bad eye" +
+                ("; highest (integral) channel removed; no flat-field correction" if key.startswith('FEEPS') else ""))
+    elif key.startswith('HPCA'):
+        note = " · mean over the 16 polar anodes"
+    st.caption(f"{len(df):,} spectra × {df.shape[1]} energy channels · cadence ≈ {dt:.3g} s · "
+               f"colour is log₁₀ {df.attrs.get('label', 'flux')} [{unit}]{note}")
+    st.caption("PSD, PDF and Summary pages treat each energy channel as a variable")
+
+
+def _psd_unit(unit: str) -> str:
+    if not unit:
+        return "a.u."
+    return f"({unit})²/Hz" if any(ch in unit for ch in "/ ") else f"{unit}²/Hz"
+
+
+def _unit_of(key, df) -> str:
+    """Physical unit of a dataset: set by the loader, else inferred from its name."""
+    unit = getattr(df, 'attrs', {}).get('unit')
+    if unit:
+        return unit
+    k = str(key).upper()
+    if k.startswith(('FGM', 'SCM', 'FSM')):
+        return 'nT'
+    if k.startswith(('EDP', 'EDI')):
+        return 'mV/m'
+    if k.startswith(('DIS', 'DES')):
+        return 'km/s'
+    return ''
+
+
 def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
     """Render Time Series Inspector view with Unified Publication Style."""
     from plots import plot_time_series, PLOTLY_CONFIG
@@ -1023,8 +906,12 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
         if hasattr(df, 'empty') and df.empty:
             continue
         
-        # --- Metadata Map (Instrument Logic) ---
+        # --- Metadata: from the loader when present, else from the dataset name ---
         key_upper = key.upper()
+        kind = df.attrs.get('kind')
+        if kind == 'spectrogram':
+            _render_spectrogram(key, df, info)
+            continue
         cols = [str(c).lower() for c in df.columns]
         
         # Default
@@ -1054,19 +941,12 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
         elif any(x in key_upper for x in ['FEEPS', 'EIS']):
             meta = {'label': 'J', 'unit': '[flux]', 'type': 'scalar'}
 
-        # --- Dynamic Title Generation ---
-        start_dt = df.index[0]
-        end_dt = df.index[-1]
-        
-        if start_dt.date() == end_dt.date():
-            date_str = start_dt.strftime('%d %B %Y')
-            time_str = f"{start_dt.strftime('%H:%M:%S')} – {end_dt.strftime('%H:%M:%S')}"
-            # e.g. "MMS 1 | B | GSE | 12 Jan 2024 | 12:00:00 - 14:00:00"
-            title = " | ".join(p for p in (f"MMS {probe}", meta['label'], coord, date_str, time_str) if p)
-        else:
-            date_str = f"{start_dt.strftime('%d %b %Y %H:%M')} – {end_dt.strftime('%d %b %Y %H:%M')}"
-            title = " | ".join(p for p in (f"MMS {probe}", meta['label'], coord, date_str) if p)
-        
+        if kind in ('vector', 'scalar'):
+            meta = {'label': df.attrs.get('label', key), 'unit': f"[{df.attrs.get('unit', '')}]", 'type': kind}
+        coord = (df.attrs.get('coord') or ('' if kind == 'scalar' else info.get('coord', ''))).upper()
+
+        title = _interval_title(probe, meta['label'], coord, df.index)
+
         # --- Subsampling with Persistence ---
         # Cache subsampled data to avoid recomputing on every rerun
         cache_key = f"{key}_{subsample_pts}_{len(df)}"
@@ -1234,15 +1114,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         
     f_min_data, f_max_data = float(f_pos.min()), float(f_pos.max())
     
-    # Units
-    if 'B' in selected_col.upper():
-        units = "nT²/Hz"
-    elif 'V' in selected_col.upper():
-        units = "km²/s²/Hz"
-    elif 'E' in selected_col.upper():
-        units = "mV²/m²/Hz"
-    else:
-        units = "a.u."
+    units = _psd_unit(_unit_of(selected_key, df))
     
     # Default frequency ranges
     log_f_min = np.log10(f_min_data)
@@ -1473,8 +1345,11 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
         return
     
     # 1. UI CLEANUP: Automatically use the active dataset (first one)
-    selected_key = list(valid_datasets.keys())[0]
-    
+    dataset_keys = list(valid_datasets.keys())
+    selected_key = dataset_keys[0]
+    if len(dataset_keys) > 1:
+        selected_key = st.selectbox("Dataset", dataset_keys, key="pdf_dataset")
+
     # Full-resolution data: the histogram and moments are cheap, and
     # decimating would bias the tails of the distribution.
     df = valid_datasets[selected_key]
@@ -1516,7 +1391,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
         # Plotting Logic
         try:
             fig = go.Figure()
-            units = "nT" if 'B' in selected_col else "km/s"
+            units = _unit_of(selected_key, df) or "a.u."
             
             # Histogram Calculation
             if plot_type in ["Histogram", "Combined"]:
@@ -1637,8 +1512,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
         try:
             with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
                 psd = cached_psd(data, time_data)
-            units = {'FGM': "nT²/Hz", 'SCM': "nT²/Hz", 'EDP': "(mV/m)²/Hz", 'EDI': "(mV/m)²/Hz",
-                     'DIS': "(km/s)²/Hz", 'DES': "(km/s)²/Hz"}.get(str(selected_key).upper(), "units²/Hz")
+            units = _psd_unit(_unit_of(selected_key, df))
             fig, _, _ = create_psd_plot(psd.frequencies, psd.power, psd_units=units)
             fig.update_layout(height=350)
             st.plotly_chart(fig, width="stretch")
@@ -1741,7 +1615,7 @@ def render_pvi_analysis(datasets: dict, info: dict, subsample_pts: int = 100_000
         # --- Visualization ---
         st.subheader(f"PVI series ({key})")
         # Standard Tip placed small right under title
-        unit = {'FGM': 'nT', 'SCM': 'nT', 'EDP': 'mV/m', 'EDI': 'mV/m', 'DIS': 'km/s', 'DES': 'km/s'}.get(str(key).upper(), '')
+        unit = _unit_of(key, df)
         dt_s = np.median(np.diff(clean_time.values).astype('int64')) / 1e9 if len(clean_time) > 1 else float('nan')
         st.caption(f"τ = `{lag * dt_s:.3g} s` · RMS increment `{rms:.3g} {unit}` · change τ to pick out structures at other scales")
         
@@ -1830,6 +1704,10 @@ def render_pvi_analysis(datasets: dict, info: dict, subsample_pts: int = 100_000
             st.metric("Increment kurtosis", f"{kurtosis:.2f}", help="Pearson kurtosis of |ΔB|. Values > 3 indicate intermittency.")
 
 
+_FORM_KEYS = {"inst_key", "probe", "fpi_species", "start_date", "end_date", "start_time", "end_time", "start_mode"}
+_FORM_PREFIXES = ("rate_", "dt_", "q_", "sp_", "c_")
+
+
 def main():
     """Main application entry point."""
     
@@ -1846,6 +1724,13 @@ def main():
     if 'upload_info' not in st.session_state:
         st.session_state.upload_info = {}
     
+    # Keep the form choices while the analysis view is shown: Streamlit drops
+    # the state of widgets that are not drawn, and "Load new data" should
+    # come back to the last request, not to the defaults.
+    for k in list(st.session_state.keys()):
+        if k in _FORM_KEYS or k.startswith(_FORM_PREFIXES):
+            st.session_state[k] = st.session_state[k]
+
     # Render sidebar (always visible)
     analysis_mode, subsample_pts = render_sidebar()
     

@@ -24,6 +24,7 @@ import pickle
 from pathlib import Path
 import threading
 import time
+import re
 
 # ============================================================================
 # Server-Side Caching Configuration
@@ -207,7 +208,7 @@ SDC_API = "https://lasp.colorado.edu/mms/sdc/public/files/api/v1"
 SDC_FILE_DIR = CACHE_DIR / "sdc_files"
 SDC_FILE_CACHE_MB = int(os.environ.get('MMS_SDC_FILE_CACHE_MB', '2000'))
 HTTP_TIMEOUT = (10, 120)  # (connect, read) seconds
-SDC_INSTRUMENT_IDS = {}  # SDC ids match the app's instrument keys (feeps, not epd-feeps)
+SDC_INSTRUMENT_IDS = {"eis": "epd-eis"}  # SDC ids that differ from the app keys
 SOURCE_LABELS = {'sdc': 'MMS SDC', 'cdaweb': 'CDAWeb'}
 
 
@@ -269,13 +270,8 @@ def _extract_cdf(
         cdf = cdflib.CDF(str(path))
         zvars = list(getattr(cdf.cdf_info(), 'zVariables', []))
 
+        # Exact names only: a loose match would silently load the wrong variable
         var = next((v for v in var_names if v in zvars), None)
-        if var is None:
-            for pattern in var_patterns:
-                base = pattern.split('{')[0].lower()
-                var = next((z for z in zvars if base and base in z.lower()), None)
-                if var:
-                    break
         if var is None:
             return None, None
 
@@ -722,267 +718,6 @@ def _download_fgm_core(
     return df
 
 
-def download_cdf_pyspedas(download_info: Dict[str, Any]) -> Tuple[str, str]:
-    """
-    Download MMS CDF files using PySPEDAS and return a local file path + filename.
-
-    If multiple CDFs are downloaded for the requested trange, they are zipped.
-    """
-    try:
-        import pyspedas
-    except ImportError as e:
-        raise ImportError("pyspedas is required for CDF export. Please install it.") from e
-
-    trange = download_info.get("trange", None)
-    if not trange or len(trange) != 2:
-        raise ValueError("Missing time range for CDF export.")
-
-    instrument = (download_info.get("instrument", "") or "").lower()
-    probe = download_info.get("probe", "1")
-    data_rate = download_info.get("data_rate", "srvy") or "srvy"
-    level = download_info.get("level", "l2") or "l2"
-    datatype = download_info.get("datatype", "")
-    coord = download_info.get("coord", "")
-
-    func_map = {
-        "fgm": pyspedas.projects.mms.fgm,
-        "scm": pyspedas.projects.mms.scm,
-        "edp": pyspedas.projects.mms.edp,
-        "edi": pyspedas.projects.mms.edi,
-        "feeps": pyspedas.projects.mms.feeps,
-        "fpi": pyspedas.projects.mms.fpi,
-        "hpca": pyspedas.projects.mms.hpca,
-        "mec": pyspedas.projects.mms.mec,
-    }
-
-    if instrument not in func_map:
-        raise ValueError(f"PySPEDAS export not supported for instrument: {instrument}")
-
-    temp_dir = tempfile.mkdtemp(prefix="pyspedas_mms_")
-    os.environ["SPEDAS_DATA_DIR"] = temp_dir
-    os.environ["MMS_DATA_DIR"] = temp_dir
-    # Ensure PySPEDAS writes to our temp dir
-    try:
-        pyspedas.config.CONFIG["local_data_dir"] = temp_dir
-    except Exception:
-        pass
-
-    def _format_trange(tr):
-        # Convert "YYYY-MM-DD HH:MM:SS" to "YYYY-MM-DD/HH:MM:SS"
-        out = []
-        for t in tr:
-            if " " in t and "/" not in t:
-                out.append(t.replace(" ", "/"))
-            else:
-                out.append(t)
-        return out
-
-    trange_fmt = _format_trange(trange)
-
-    load_func = func_map[instrument]
-
-    # Attempt download-only mode; fall back if signature doesn't accept it
-    kwargs = dict(
-        trange=trange_fmt,
-        probe=probe,
-        data_rate=data_rate,
-        level=level,
-        time_clip=True,
-        spdf=True
-    )
-    if datatype:
-        kwargs["datatype"] = datatype
-    if coord and instrument not in {"fgm"}:
-        kwargs["coord"] = coord.lower()
-
-    file_list = []
-    try:
-        file_list = load_func(**kwargs, downloadonly=True, notplot=True) or []
-    except TypeError:
-        # Fallback if downloadonly isn't supported
-        try:
-            file_list = load_func(**kwargs, notplot=True) or []
-        except TypeError:
-            file_list = load_func(**kwargs) or []
-
-    cdf_files = []
-    # If the loader returns file paths directly, prefer those
-    for f in file_list:
-        if isinstance(f, str) and f.lower().endswith(".cdf") and os.path.exists(f):
-            cdf_files.append(f)
-
-    # Fallback: search in temp_dir and PySPEDAS local data dir
-    search_dirs = [temp_dir]
-    try:
-        base_dir = pyspedas.config.CONFIG.get("local_data_dir", "")
-        if base_dir and base_dir not in search_dirs:
-            search_dirs.append(base_dir)
-    except Exception:
-        pass
-
-    for base in search_dirs:
-        for root, _, files in os.walk(base):
-            for fname in files:
-                if fname.lower().endswith(".cdf"):
-                    cdf_files.append(os.path.join(root, fname))
-    for root, _, files in os.walk(temp_dir):
-        for fname in files:
-            if fname.lower().endswith(".cdf"):
-                cdf_files.append(os.path.join(root, fname))
-
-    if not cdf_files:
-        raise FileNotFoundError("No CDF files downloaded by PySPEDAS.")
-
-    cdf_files.sort()
-
-    if len(cdf_files) == 1:
-        return cdf_files[0], os.path.basename(cdf_files[0])
-
-    zip_path = os.path.join(temp_dir, "mms_cdf_export.zip")
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in cdf_files:
-            zf.write(f, arcname=os.path.basename(f))
-
-    return zip_path, os.path.basename(zip_path)
-
-
-def _download_fpi_species(
-    species: str,
-    label: str,
-    probe: str,
-    data_rate: str,
-    level: str,
-    coord: str,
-    start_time: datetime,
-    end_time: datetime
-) -> Tuple[str, Optional[pd.DataFrame]]:
-    """
-    Download and process FPI bulk velocity for one species (DIS or DES).
-
-    Returns:
-        Tuple of (label, DataFrame) or (label, None) on error
-    """
-    dataset = f"MMS{probe}_FPI_{data_rate.upper()}_{level.upper()}_{species.upper()}-MOMS"
-    var_name = f"mms{probe}_{species}_bulkv_{coord}_{data_rate}"
-    sdc_spec = dict(probe=probe, instrument='fpi', rate=data_rate, level=level,
-                    descriptor=f"{species}-moms")
-    try:
-        times, values, source = _load_variable(dataset, sdc_spec, [var_name], [var_name], start_time, end_time)
-    except ValueError as e:
-        warnings.warn(f"No {label} data: {e}")
-        return label, None
-
-    if values.ndim == 1:
-        columns = ['Vt']
-        values = values.reshape(-1, 1)
-    elif values.shape[1] == 3:
-        columns = ['Vx', 'Vy', 'Vz']
-    else:
-        columns = [f'V{i}' for i in range(values.shape[1])]
-
-    df = pd.DataFrame(values, index=pd.DatetimeIndex(times), columns=columns)
-    df.index.name = 'time'
-    if 'Vt' not in df.columns and 'Vx' in df.columns:
-        df['Vt'] = np.sqrt(df['Vx']**2 + df['Vy']**2 + df['Vz']**2)
-    df = df.replace(-1e31, np.nan)
-    df.attrs['source'] = source
-    return label, df
-
-
-def load_fpi_cdasws(
-    trange: List[str],
-    probe: str = '1',
-    data_rate: str = 'fast',
-    level: str = 'l2',
-    coord: str = 'gse'
-) -> dict:
-
-    """
-    Download MMS FPI (Fast Plasma Investigation) data using CDAWeb API.
-    
-    Downloads both DIS (ion) and DES (electron) bulk velocity moments in parallel
-    for improved performance. Uses server-side caching.
-    
-    Args:
-        trange: Time range as ['YYYY-MM-DD HH:MM:SS', 'YYYY-MM-DD HH:MM:SS']
-        probe: MMS spacecraft number ('1', '2', '3', or '4')
-        data_rate: Data rate ('fast' or 'brst')
-        level: Data level ('l2')
-        coord: Coordinate system ('gse', 'gsm', 'dbcs')
-    
-    Returns:
-        Dictionary with keys 'DIS' (ions) and 'DES' (electrons), each containing
-        a DataFrame with DatetimeIndex and columns ['Vx', 'Vy', 'Vz', 'Vt']
-    """
-    # Check cache first
-    cache_params = {
-        'instrument': 'fpi',
-        'trange': trange,
-        'probe': probe,
-        'data_rate': data_rate,
-        'level': level,
-        'coord': coord
-    }
-    cache_key = _generate_cache_key(cache_params)
-    
-    if _is_cache_valid(cache_key):
-        try:
-            results = _load_from_cache(cache_key)
-            total_rows = sum(len(df) for df in results.values())
-            print(f"[Cache] Loaded FPI data from cache ({total_rows} total rows)")
-            return results
-        except Exception:
-            # If cache loading fails, continue to download
-            pass
-    
-    start_time = datetime.strptime(trange[0], '%Y-%m-%d %H:%M:%S')
-    end_time = datetime.strptime(trange[1], '%Y-%m-%d %H:%M:%S')
-    
-    results = {}
-    
-    # Download both DIS (ions) and DES (electrons) in parallel
-    species_list = [('dis', 'DIS'), ('des', 'DES')]
-    
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        # Submit tasks for both species
-        future_to_species = {
-            executor.submit(
-                _download_fpi_species,
-                species,
-                label,
-                probe,
-                data_rate,
-                level,
-                coord,
-                start_time,
-                end_time
-            ): (species, label)
-            for species, label in species_list
-        }
-        
-        # Collect results as they complete
-        for future in as_completed(future_to_species):
-            label, df = future.result()
-            if df is not None:
-                results[label] = df
-    
-    if not results:
-        raise ValueError(
-            f"No FPI data found for MMS{probe} ({data_rate}/{level}) "
-            f"in range {trange[0]} to {trange[1]}"
-        )
-    
-    # Save to server-side cache for future requests
-    try:
-        _save_to_cache(cache_key, results, cache_params)
-        total_rows = sum(len(df) for df in results.values())
-        print(f"[Cache] Saved FPI data to cache ({total_rows} total rows)")
-    except Exception as e:
-        warnings.warn(f"Failed to save to cache: {e}")
-    
-    return results
-
-
 def check_cdasws_available() -> bool:
     """Check if cdasws is installed and importable."""
     try:
@@ -993,139 +728,6 @@ def check_cdasws_available() -> bool:
         return False
 
 
-def format_trange(start_date, start_time, end_date, end_time) -> List[str]:
-    """Format date/time inputs into trange format."""
-    start_dt = datetime.combine(start_date, start_time)
-    end_dt = datetime.combine(end_date, end_time)
-    
-    return [
-        start_dt.strftime('%Y-%m-%d %H:%M:%S'),
-        end_dt.strftime('%Y-%m-%d %H:%M:%S')
-    ]
-
-
-# ============================================================================
-# Universal MMS Instrument Loader
-# ============================================================================
-
-# Dataset ID patterns for each instrument
-# Format strings use: p=probe, r=rate, l=level, t=datatype, c=coord
-# Based on PySPEDAS documentation: https://pyspedas.readthedocs.io/en/latest/mms.html
-INSTRUMENT_DATASET_MAP = {
-    'fgm': {
-        # Variable: mms1_fgm_b_gse_srvy_l2
-        'dataset': 'MMS{p}_FGM_{r}_{l}',
-        'var_patterns': ['mms{p}_fgm_b_{c}_{r}_{l}'],
-        'columns': ['Bx', 'By', 'Bz', 'Bt'],
-        'units': 'nT',
-        'type': 'vector'
-    },
-    'scm': {
-        # Variable: mms1_scm_acb_gse_scsrvy_srvy_l2
-        # SCM datatype (scsrvy, scb, etc.) goes between gse and rate
-        'dataset': 'MMS{p}_SCM_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_scm_acb_gse_{t}_{r}_{l}'],
-        'columns': ['Bx', 'By', 'Bz'],
-        'units': 'nT',
-        'type': 'vector'
-    },
-
-    'edp': {
-        # Variable: mms1_edp_dce_gse_fast_l2
-        'dataset': 'MMS{p}_EDP_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_edp_{t}_gse_{r}_{l}'],
-        'columns': ['Ex', 'Ey', 'Ez'],
-        'units': 'mV/m',
-        'type': 'vector'
-    },
-    'edi': {
-        # Variable: mms1_edi_e_gse_srvy_l2 (for efield datatype)
-        'dataset': 'MMS{p}_EDI_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_edi_e_gse_{r}_{l}', 'mms{p}_edi_vdrift_gse_{r}_{l}'],
-        'columns': ['Ex', 'Ey', 'Ez'],
-        'units': 'mV/m',
-        'type': 'vector'
-    },
-    'hpca': {
-        # Variable: mms1_hpca_hplus_number_density (moments datatype)
-        'dataset': 'MMS{p}_HPCA_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_hpca_hplus_number_density', 
-                         'mms{p}_hpca_hplus_scalar_temperature',
-                         'mms{p}_hpca_hplus_ion_bulk_velocity'],
-        'columns': ['value'],
-        'units': 'cm^-3',
-        'type': 'scalar'
-    },
-    'feeps': {
-        # Variable: mms1_epd_feeps_srvy_l2_electron_intensity_omni
-        'dataset': 'MMS{p}_FEEPS_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_epd_feeps_{r}_{l}_{t}_intensity_omni'],
-        'columns': ['value'],
-        'units': '1/(cm^2 s sr keV)',
-        'type': 'flux'
-    },
-
-
-    'mec': {
-        # Variable: mms1_mec_r_gsm (MEC has r and v for position and velocity)
-        'dataset': 'MMS{p}_MEC_{r}_{l}_{t}',
-        'var_patterns': ['mms{p}_mec_r_{c}'],
-        'columns': ['X', 'Y', 'Z'],
-        'units': 'km',
-        'type': 'vector'
-    },
-
-}
-
-
-def _download_cdf_and_extract(
-    dataset: str,
-    var_patterns: List[str],
-    start_time: datetime,
-    end_time: datetime,
-    columns: List[str],
-    probe: str = '1',
-    data_rate: str = 'srvy',
-    level: str = 'l2',
-    coord: str = 'gse',
-    datatype: str = '',
-    instrument: str = ''
-) -> pd.DataFrame:
-    """Download one instrument variable (CDAWeb or SDC) into a DataFrame."""
-    var_names = [
-        pattern.format(p=probe, r=data_rate.lower(), l=level.lower(),
-                       c=coord.lower(), t=datatype.lower())
-        for pattern in var_patterns
-    ]
-    sdc_spec = dict(probe=probe, instrument=instrument, rate=data_rate, level=level,
-                    descriptor=datatype or None)
-    times, values, source = _load_variable(dataset, sdc_spec, var_names, var_patterns, start_time, end_time)
-
-    if values.ndim == 1:
-        values = values.reshape(-1, 1)
-    if values.shape[1] >= len(columns):
-        cols = columns[:values.shape[1]]
-    else:
-        cols = columns + [f'col{i}' for i in range(len(columns), values.shape[1])]
-
-    values = values[:, :len(cols)]
-    if values.dtype.kind == 'f':
-        # ISTP fill value (-1e31): replace in place instead of copying the frame
-        values[np.abs(values) >= 1e30] = np.nan
-    columns_data = {c: values[:, i] for i, c in enumerate(cols)}
-    if len(cols) >= 3 and cols[0] in ['Bx', 'Ex', 'X', 'Vx']:
-        mag_col = 'Bt' if 'Bx' in cols else 'Et' if 'Ex' in cols else 'R' if 'X' in cols else 'Vt'
-        if mag_col not in columns_data:
-            columns_data[mag_col] = np.sqrt(np.einsum('ij,ij->i', values[:, :3], values[:, :3]))
-    df = pd.DataFrame(columns_data, index=pd.DatetimeIndex(times, name='time'), copy=False)
-    df.attrs['source'] = source
-    return df
-
-
-
-# Not wrapped in st.cache_data: that would keep a second pickled copy of every
-# dataset in memory (hundreds of MB for burst SCM/EDP). Repeats are served by
-# the disk cache in CACHE_DIR instead.
 def load_mms_universal(
     instrument: str,
     trange: List[str],
@@ -1135,100 +737,266 @@ def load_mms_universal(
     coord: str = 'gse',
     datatype: str = ''
 ) -> Dict[str, Any]:
+    """FGM loader entry point (with LMN). Other instruments go through load_products()."""
+    if instrument.lower() != 'fgm':
+        raise ValueError("use load_products() with catalog.resolve() for this instrument")
+    return {'FGM': load_fgm_cdasws(trange, probe, data_rate, level, coord)}
+
+
+# ============================================================================
+# Catalog-driven loading (all instruments except FGM)
+# ============================================================================
+
+def _read_energies(cdf, zvars, spec, first, last) -> Optional[np.ndarray]:
+    """Energy centre of each channel: mean over telescopes/sensors and records."""
+    energy = spec['energy']
+    names = [z for z in zvars if re.match(energy, z)] if energy.startswith('^') else (
+        [energy] if energy in zvars else [])
+    tables = []
+    for name in names:
+        n_rec = cdf.varinq(name).Last_Rec + 1
+        e = cdf.varget(name, startrec=first, endrec=last) if n_rec > last else cdf.varget(name)
+        e = np.asarray(e, dtype=np.float64)
+        tables.append(e.reshape(-1, e.shape[-1]) if e.ndim > 1 else e.reshape(1, -1))
+    if not tables:
+        return None
+    width = min(t.shape[-1] for t in tables)
+    stacked = np.concatenate([t[:, :width] for t in tables])
+    stacked[stacked <= 0] = np.nan
+    return np.nanmean(stacked, axis=0)
+
+
+def _extract_spectrogram(path, spec: dict, start_time: datetime, end_time: datetime):
+    """Omnidirectional spectrum from one CDF: mean over all matching telescopes or anodes.
+
+    Returns (times, values[n_time, n_energy], energies) or (None, None, None).
     """
-    Universal data loader for MMS instruments (Cached).
-    
-    Acts as a wrapper around specific instrument loaders to provide a unified interface
-    and enable Streamlit caching for all data requests.
-    
-    Args:
-        instrument: Instrument key ('fgm', 'fpi', 'scm', 'edp', etc.)
-        trange: Time range as ['YYYY-MM-DD HH:MM:SS', 'YYYY-MM-DD HH:MM:SS']
-        probe: MMS spacecraft number ('1', '2', '3', or '4')
-        data_rate: Data rate (instrument-specific)
-        level: Data level ('l2', 'l1b', etc.)
-        coord: Coordinate system ('gse', 'gsm')
-        datatype: Instrument-specific datatype
-        
-    Returns:
-        Dictionary with instrument data as DataFrames
-    """
-    instrument = instrument.lower()
-    
-    # Use existing optimized loaders for FGM and FPI (they have their own caching)
-    if instrument == 'fgm':
-        df = load_fgm_cdasws(trange, probe, data_rate, level, coord)
-        return {'FGM': df}
-    
-    if instrument == 'fpi':
-        return load_fpi_cdasws(trange, probe, data_rate, level, coord)
-    
-    # For other instruments, use server-side caching
-    cache_params = {
-        'instrument': instrument,
-        'trange': trange,
-        'probe': probe,
-        'data_rate': data_rate,
-        'level': level,
-        'coord': coord,
-        'datatype': datatype
-    }
+    import cdflib
+    try:
+        cdf = cdflib.CDF(str(path))
+        zvars = list(getattr(cdf.cdf_info(), 'zVariables', []))
+        names = [z for z in zvars if re.match(spec['pattern'], z)]
+        if not names:
+            return None, None, None
+        epoch_var = _find_epoch_var(cdf, zvars, names[0])
+        epoch = cdf.varget(epoch_var) if epoch_var else None
+        if epoch is None or len(epoch) == 0:
+            return None, None, None
+        times = _epoch_to_datetime64(epoch)
+        idx = np.flatnonzero((times >= np.datetime64(start_time)) & (times <= np.datetime64(end_time)))
+        if not idx.size:
+            return None, None, None
+        first, last = int(idx[0]), int(idx[-1])
+        times = times[first:last + 1]
+
+        # Median over telescopes/sensors: robust to a single bad eye (FEEPS has
+        # several, e.g. saturated low channels); sensors with no counts at all
+        # in the window are dead and are skipped.
+        stack = []
+        for name in names:
+            v = np.asarray(cdf.varget(name, startrec=first, endrec=last), dtype=np.float64)
+            v[(v <= -1e30) | (v >= 1e30)] = np.nan
+            if v.ndim > 2:  # e.g. HPCA flux [time, anode, energy]: average the anodes
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', RuntimeWarning)
+                    v = np.nanmean(v, axis=tuple(range(1, v.ndim - 1)))
+            v = v.reshape(len(times), -1)
+            if len(names) > 1 and not np.nanmax(v, initial=0) > 0:
+                continue
+            stack.append(v)
+        if not stack:
+            return None, None, None
+        width = min(v.shape[1] for v in stack)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            values = (stack[0][:, :width] if len(stack) == 1
+                      else np.nanmedian(np.stack([v[:, :width] for v in stack]), axis=0))
+        del stack
+        energies = _read_energies(cdf, zvars, spec, first, last)
+        if energies is None or len(energies) < values.shape[1]:
+            energies = np.arange(values.shape[1], dtype=np.float64)
+        energies = energies[:values.shape[1]]
+        if spec.get('drop_last'):
+            values, energies = values[:, :-1], energies[:-1]
+        return times, values, energies
+    except Exception as e:
+        warnings.warn(f"Failed to read {path}: {e}")
+        return None, None, None
+
+
+def _load_spectrogram_sdc(sdc_spec: dict, spec: dict, start_time: datetime, end_time: datetime):
+    files = _sdc_list_files(start_time=start_time, end_time=end_time, **sdc_spec)
+    if not files:
+        raise ValueError("MMS SDC: no files in this interval")
+    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(files))) as executor:
+        paths = list(executor.map(lambda item: _sdc_fetch(*item), files))
+    chunks, energies = [], None
+    for path in paths:
+        times, values, e = _extract_spectrogram(path, spec, start_time, end_time)
+        if times is None:
+            continue
+        if energies is None:
+            energies = e
+        width = min(len(energies), values.shape[1])
+        energies = energies[:width]
+        chunks.append((times, values[:, :width]))
+    _trim_sdc_cache()
+    if not chunks:
+        raise ValueError("MMS SDC: no samples in this interval")
+    width = min(c[1].shape[1] for c in chunks)
+    chunks = [(t, v[:, :width]) for t, v in chunks]
+    times, values = _concat_sorted(chunks)
+    return times, values, energies[:width]
+
+
+def _format_energy(e: float, unit: str) -> str:
+    if unit == 'eV' and e >= 1000:
+        return f"{e / 1000:.3g} keV"
+    return f"{e:.3g} {unit}"
+
+
+def load_product(product, trange: List[str]) -> pd.DataFrame:
+    """Load one catalog Product into a DataFrame (disk-cached)."""
+    cache_params = {'product': product.sdc, 'vars': product.variables, 'key': product.key,
+                    'spec': product.spectrogram, 'trange': trange, 'kind': product.kind, 'v': 3}
     cache_key = _generate_cache_key(cache_params)
-    
     if _is_cache_valid(cache_key):
         try:
-            result = _load_from_cache(cache_key)
-            print(f"[Cache] Loaded {instrument.upper()} data from cache ({len(result[instrument.upper()])} rows)")
-            return result
+            return _load_from_cache(cache_key)
         except Exception:
-            # If cache loading fails, continue to download
             pass
-    
-    # Get instrument config
-    if instrument not in INSTRUMENT_DATASET_MAP:
-        raise ValueError(f"Unknown instrument: {instrument}")
-    
-    config = INSTRUMENT_DATASET_MAP[instrument]
-    
-    # Build dataset ID
-    dataset = config['dataset'].format(
-        p=probe, r=data_rate.upper(), l=level.upper(), t=datatype.upper()
-    )
-    
-    # Parse time range
+
     start_time = datetime.strptime(trange[0], '%Y-%m-%d %H:%M:%S')
     end_time = datetime.strptime(trange[1], '%Y-%m-%d %H:%M:%S')
-    
+
+    if product.kind == 'spectrogram':
+        times, values, energies = _load_spectrogram_sdc(product.sdc, product.spectrogram, start_time, end_time)
+        unit = product.spectrogram.get('energy_unit', 'keV')
+        cols, seen = [], set()
+        for e in energies:
+            name = _format_energy(float(e), unit)
+            while name in seen:  # keep column names unique
+                name += "'"
+            seen.add(name)
+            cols.append(name)
+        df = pd.DataFrame(values, index=pd.DatetimeIndex(times, name='time'), columns=cols, copy=False)
+        df.attrs.update(source='MMS SDC', energies=[float(e) for e in energies], energy_unit=unit)
+    else:
+        parts, source = [], None
+        for var in product.variables:
+            if product.cdaweb is None:
+                t, v = _load_via_sdc(dict((k, (x.lower() if isinstance(x, str) else x))
+                                          for k, x in product.sdc.items()),
+                                     [var], [var], start_time, end_time)
+                src = SOURCE_LABELS['sdc']
+            else:
+                t, v, src = _load_variable(product.cdaweb, product.sdc, [var], [var], start_time, end_time)
+            v = np.asarray(v)
+            parts.append((t, v.reshape(len(v), -1)))
+            source = source or src
+        times = parts[0][0]
+        blocks = [parts[0][1]]
+        for t, v in parts[1:]:
+            if len(t) != len(times) or not np.array_equal(t, times):
+                v = pd.DataFrame(v, index=t).reindex(times).to_numpy()
+            blocks.append(v)
+        values = np.hstack(blocks) if len(blocks) > 1 else blocks[0]
+        if values.dtype.kind != 'f':
+            values = values.astype(np.float64)
+        values[np.abs(values) >= 1e30] = np.nan
+        cols = list(product.columns)[:values.shape[1]]
+        values = values[:, :len(cols)]
+        data = {c: values[:, i] for i, c in enumerate(cols)}
+        if product.kind == 'vector' and len(cols) == 3:
+            mag = {'B': 'Bt', 'E': 'Et', 'R': 'R'}.get(product.label, 'Vt')
+            data[mag] = np.sqrt(np.einsum('ij,ij->i', values[:, :3], values[:, :3]))
+        df = pd.DataFrame(data, index=pd.DatetimeIndex(times, name='time'), copy=False)
+        df.attrs['source'] = source
+
+    df.attrs.update(kind=product.kind, label=product.label, unit=product.unit, coord=product.coord)
     try:
-        df = _download_cdf_and_extract(
-            dataset=dataset,
-            var_patterns=config['var_patterns'],
-            start_time=start_time,
-            end_time=end_time,
-            columns=config['columns'],
-            probe=probe,
-            data_rate=data_rate,
-            level=level,
-            coord=coord,
-            datatype=datatype,
-            instrument=instrument
-        )
-        
-        # Store metadata
-        df.attrs['instrument'] = instrument.upper()
-        df.attrs['units'] = config['units']
-        df.attrs['type'] = config['type']
-        
-        result = {instrument.upper(): df}
-        
-        # Save to server-side cache for future requests
-        try:
-            _save_to_cache(cache_key, result, cache_params)
-            print(f"[Cache] Saved {instrument.upper()} data to cache ({len(df)} rows)")
-        except Exception as e:
-            warnings.warn(f"Failed to save to cache: {e}")
-        
-        return result
-        
+        _save_to_cache(cache_key, df, cache_params)
     except Exception as e:
-        raise ValueError(f"Failed to load {instrument.upper()} data: {e}")
+        warnings.warn(f"Failed to save to cache: {e}")
+    return df
+
+
+def load_products(products, trange: List[str]) -> Dict[str, pd.DataFrame]:
+    """Load several products; keep the ones that load, fail only if none do."""
+    out, errors = {}, []
+    for product in products:
+        try:
+            out[product.key] = load_product(product, trange)
+        except Exception as e:
+            errors.append(f"{product.key}: {e}")
+    if not out:
+        raise ValueError("; ".join(errors))
+    return out
+
+
+# ============================================================================
+# Data availability (MMS SDC)
+# ============================================================================
+
+def sdc_latest_date(probe: str, instrument: str, rate: str, level: str, descriptor: Optional[str]) -> Optional[str]:
+    """Date (YYYY-MM-DD) of the newest public file for this product, or None."""
+    today = datetime.utcnow().date()
+    for days in (45, 200, 800):
+        params = {
+            'sc_ids': f'mms{probe}', 'instrument_ids': SDC_INSTRUMENT_IDS.get(instrument, instrument),
+            'data_rate_modes': rate, 'data_levels': level,
+            'start_date': (today - timedelta(days=days)).isoformat(),
+            'end_date': (today + timedelta(days=1)).isoformat(),
+        }
+        if descriptor:
+            params['descriptors'] = descriptor
+        r = _get_requests_session().get(f"{SDC_API}/file_names/science", params=params, timeout=(5, 20))
+        r.raise_for_status()
+        names = [n for n in r.text.split(',') if n.strip()]
+        dates = [m.group(1) for n in names if (m := re.search(r'_(\d{8})(\d{6})?_v', n))]
+        if dates:
+            d = max(dates)
+            return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+    return None
+
+
+def sdc_files_in_window(probe: str, instrument: str, rate: str, level: str, descriptor: Optional[str],
+                        start_time: datetime, end_time: datetime) -> List[str]:
+    """Start times (ISO) of the files that cover [start, end]."""
+    params = {
+        'sc_ids': f'mms{probe}', 'instrument_ids': SDC_INSTRUMENT_IDS.get(instrument, instrument),
+        'data_rate_modes': rate, 'data_levels': level,
+        'start_date': start_time.strftime('%Y-%m-%d'),
+        'end_date': end_time.strftime('%Y-%m-%d-%H-%M-%S'),
+    }
+    if descriptor:
+        params['descriptors'] = descriptor
+    r = _get_requests_session().get(f"{SDC_API}/file_info/science", params=params, timeout=(5, 20))
+    r.raise_for_status()
+    tags = sorted({f['timetag'] for f in r.json().get('files', [])})
+    start_iso = start_time.strftime('%Y-%m-%dT%H:%M:%S')
+    before = [t for t in tags if t <= start_iso]
+    return before[-1:] + [t for t in tags if t > start_iso]
+
+
+def export_sdc_files(sdc_specs: List[dict], trange: List[str]) -> Tuple[str, str]:
+    """The original SDC CDF files behind a loaded dataset: one CDF, or a zip of several."""
+    start_time = datetime.strptime(trange[0], '%Y-%m-%d %H:%M:%S')
+    end_time = datetime.strptime(trange[1], '%Y-%m-%d %H:%M:%S')
+    files = []
+    for spec in sdc_specs:
+        spec = {k: (v.lower() if isinstance(v, str) else v) for k, v in spec.items()}
+        files += _sdc_list_files(start_time=start_time, end_time=end_time, **spec)
+    if not files:
+        raise ValueError("no SDC files for this interval")
+    with ThreadPoolExecutor(max_workers=min(MAX_DOWNLOAD_WORKERS, len(files))) as executor:
+        paths = list(executor.map(lambda item: _sdc_fetch(*item), files))
+    if len(paths) == 1:
+        return str(paths[0]), paths[0].name
+    stamp = start_time.strftime('%Y%m%d_%H%M%S')
+    name = f"mms_{stamp}_{len(paths)}_files.zip"
+    zip_path = Path(tempfile.mkdtemp(prefix="mms_export_")) / name
+    with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_STORED) as zf:
+        for p in paths:
+            zf.write(p, arcname=p.name)
+    return str(zip_path), name

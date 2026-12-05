@@ -4,6 +4,7 @@ plots.py - Publication-Quality Visualization Module
 Plotly-based visualization with LaTeX labels for scientific publications.
 """
 
+import warnings
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
@@ -509,13 +510,14 @@ def plot_time_series(df, meta, title=None):
             ))
 
     elif meta['type'] == 'scalar':
-        # Just take the first column
-        col = df.columns[0]
-        fig.add_trace(go.Scatter(
-            x=df.index, y=df[col], mode='lines',
-            name=meta['label'],
-            line=dict(color="#9467bd", width=1.5)
-        ))
+        # One trace per column (e.g. T_par and T_perp); a single column keeps purple
+        scalar_colors = ["#9467bd", "#ff7f0e", "#17becf", "#8c564b"]
+        for i, col in enumerate(df.columns):
+            fig.add_trace(go.Scatter(
+                x=df.index, y=df[col], mode='lines',
+                name=meta['label'] if len(df.columns) == 1 else str(col),
+                line=dict(color=scalar_colors[i % len(scalar_colors)], width=1.5)
+            ))
 
     # --- 2. Styling & Layout (Strict "FGM Style") ---
     
@@ -997,7 +999,8 @@ def plot_mms_orbit_wrapper(
     """
     import matplotlib.pyplot as plt
     import matplotlib.patches as patches
-    from downloader import load_mms_universal
+    from downloader import load_products
+    from catalog import resolve
     
     # Constants
     RE_KM = 6371.2
@@ -1024,15 +1027,7 @@ def plot_mms_orbit_wrapper(
         try:
             # Load MEC data (Ephemeris)
             # data_rate='srvy' maps to epht89q in most cases
-            data_dict = load_mms_universal(
-                instrument='mec',
-                trange=trange,
-                probe=probe_id,
-                data_rate='srvy',
-                level='l2',
-                coord=coord,
-                datatype='epht89q'
-            )
+            data_dict = load_products(resolve('mec', probe_id, 'srvy', 'epht89q', 'Position', '', coord), trange)
             
             if not data_dict or 'MEC' not in data_dict:
                 continue
@@ -1146,4 +1141,69 @@ def plot_mms_orbit_wrapper(
     # Final Autoscale to ensure lines are seen despite Image
     ax.autoscale(True)
     
+    return fig
+
+
+def _bin_time(df, max_cols: int):
+    """Average a spectrogram into at most max_cols time bins (mean ignores NaN)."""
+    n = len(df)
+    values = df.to_numpy(dtype=np.float64)
+    if n <= max_cols:
+        return df.index, values
+    size = int(np.ceil(n / max_cols))
+    pad = size * int(np.ceil(n / size)) - n
+    if pad:
+        values = np.vstack([values, np.full((pad, values.shape[1]), np.nan)])
+    with np.errstate(invalid='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        binned = np.nanmean(values.reshape(-1, size, values.shape[1]), axis=1)
+    return df.index[::size][:len(binned)], binned
+
+
+def _log_ticks(lo: float, hi: float):
+    """1-2-5 ticks for a log axis, so a narrow energy range is labelled in full numbers."""
+    if not (lo > 0 and hi > lo):
+        return None
+    ticks = [m * 10.0 ** k for k in range(int(np.floor(np.log10(lo))), int(np.ceil(np.log10(hi))) + 1)
+             for m in (1, 2, 5)]
+    return [t for t in ticks if lo * 0.8 <= t <= hi * 1.25]
+
+
+@st.cache_data(show_spinner=False)
+def plot_spectrogram(df, title=None, unit='', energy_unit='keV', label='Flux', max_cols: int = 1500):
+    """Energy-time spectrogram: log10 of flux, energy on a log axis, rainbow colour scale."""
+    energies = np.asarray(df.attrs.get('energies') or np.arange(df.shape[1]), dtype=np.float64)
+    times, values = _bin_time(df, max_cols)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        z = np.log10(np.where(values > 0, values, np.nan)).T
+    finite = z[np.isfinite(z)]
+    zmin, zmax = (np.percentile(finite, [1, 99.5]) if finite.size else (0, 1))
+    order = np.argsort(energies)
+    energies, z = energies[order], z[order]
+
+    tick_vals = np.arange(np.floor(zmin), np.ceil(zmax) + 1)
+    fig = go.Figure(go.Heatmap(
+        x=times, y=energies, z=z, zmin=zmin, zmax=zmax,
+        colorscale='Turbo', zsmooth=False, hoverongaps=False,
+        colorbar=dict(
+            title=dict(text=unit, side='right', font=dict(size=14, color='black')),
+            tickvals=tick_vals, ticktext=[f"10<sup>{int(t)}</sup>" for t in tick_vals],
+            tickfont=dict(size=13, color='black'), outlinecolor='black', outlinewidth=1,
+            thickness=18,
+        ),
+        hovertemplate=f"%{{x}}<br>%{{y:.3g}} {energy_unit}<br>log₁₀ {label} %{{z:.2f}}<extra></extra>",
+    ))
+    fig.update_layout(
+        plot_bgcolor='white', paper_bgcolor='white',
+        font=dict(family='Space Grotesk, sans-serif'),
+        title=dict(text=title or label, font=dict(size=22, color='black'), x=0.05, y=0.95),
+        xaxis=dict(title_text="Epoch [UTC]", title_font=dict(size=18, color='black'),
+                   tickfont=dict(size=14, color='black')),
+        yaxis=dict(title_text=f"Energy [{energy_unit}]", type='log',
+                   tickvals=_log_ticks(np.nanmin(energies), np.nanmax(energies)),
+                   title_font=dict(size=18, color='black'), tickfont=dict(size=14, color='black')),
+        margin=dict(l=80, r=40, t=80, b=60), height=520,
+    )
+    fig.update_xaxes(showline=True, linewidth=1, linecolor='black', mirror=True, ticks='outside', showgrid=False)
+    fig.update_yaxes(showline=True, linewidth=1, linecolor='black', mirror=True, ticks='outside', showgrid=False)
     return fig
