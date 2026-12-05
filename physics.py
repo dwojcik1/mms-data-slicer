@@ -421,93 +421,6 @@ def compute_statistics(_data: np.ndarray) -> StatisticsResult:
     )
 
 
-def compute_structure_function(
-    _data: np.ndarray,
-    _time_data: np.ndarray,
-    orders: list = [1, 2, 3, 4],
-    max_lag: Optional[int] = None
-) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
-    """
-    Compute structure functions S_q(tau) = <|B(t+tau) - B(t)|^q>.
-    
-    Important for turbulence intermittency analysis.
-    
-    Args:
-        data: 1D data array
-        time_data: Time array
-        orders: List of structure function orders to compute
-        max_lag: Maximum lag in samples (default: len(data)//10)
-        
-    Returns:
-        Dictionary mapping order q to (tau_array, S_q_array)
-    """
-    clean, _ = clean_data(data)
-    
-    if max_lag is None:
-        max_lag = min(len(clean) // 10, 1000)
-    
-    fs = calculate_sampling_frequency(time_data)
-    
-    results = {}
-    
-    for q in orders:
-        taus = []
-        s_q = []
-        
-        for lag in range(1, max_lag + 1):
-            increments = clean[lag:] - clean[:-lag]
-            s_q_value = np.mean(np.abs(increments) ** q)
-            taus.append(lag / fs)  # Convert to time
-            s_q.append(s_q_value)
-        
-        results[q] = (np.array(taus), np.array(s_q))
-    
-    return results
-
-
-def compute_flatness(_data: np.ndarray, scales: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Compute scale-dependent flatness (kurtosis of increments).
-    
-    F(tau) = <delta_tau(B)^4> / <delta_tau(B)^2>^2
-    
-    For Gaussian: F = 3
-    For intermittent turbulence: F > 3
-    
-    Args:
-        data: 1D data array
-        scales: Array of lag scales (samples)
-        
-    Returns:
-        Tuple of (scales, flatness_values)
-    """
-    clean, _ = clean_data(data)
-    
-    if scales is None:
-        max_scale = min(len(clean) // 10, 500)
-        scales = np.unique(np.logspace(0, np.log10(max_scale), 30).astype(int))
-    
-    flatness = []
-    
-    for scale in scales:
-        if scale >= len(clean):
-            break
-        
-        increments = clean[scale:] - clean[:-scale]
-        
-        m2 = np.mean(increments ** 2)
-        m4 = np.mean(increments ** 4)
-        
-        if m2 > 0:
-            f = m4 / (m2 ** 2)
-        else:
-            f = np.nan
-        
-        flatness.append(f)
-    
-    return scales[:len(flatness)], np.array(flatness)
-
-
 def fit_power_law(
     _x: np.ndarray,
     _y: np.ndarray,
@@ -784,56 +697,549 @@ def compute_kde(
         return np.array([]), np.array([])
 
 
-@st.cache_data(show_spinner=False)
-def compute_pvi(
-    vectors: np.ndarray, 
-    lag: int = 1
-) -> Tuple[np.ndarray, float, float]:
+# =============================================================================
+# FOUR-SPACECRAFT GEOMETRY
+# =============================================================================
+
+def tetrahedron_geometry(positions: np.ndarray) -> Dict[str, np.ndarray]:
+    """Shape of the MMS tetrahedron over time.
+
+    positions: array (N, 4, 3) in km, the four spacecraft at common times.
+    Returns per-time arrays:
+      mean_sep, min_sep, max_sep  inter-spacecraft distances (km), over the 6 pairs
+      q_rr     (V / V_ideal)^(1/3): volume against a regular tetrahedron with the
+               same mean edge, 1 for a regular tetrahedron, 0 when flat
+      elongation, planarity  E = 1 - b/a, P = 1 - c/b from the volumetric
+               tensor's semi-axes a >= b >= c (Robert et al. 1998, ISSI SR-001)
     """
-    Compute the Partial Variance of Increments (PVI) index.
-    
-    PVI(t, tau) = |Delta B(t, tau)| / sqrt( <|Delta B(t, tau)|^2> )
-    where Delta B(t, tau) = B(t + tau) - B(t)
-    
-    Args:
-        vectors: (N, 3) array of magnetic field data [Bx, By, Bz]
-        lag: Time lag (tau) in number of points
-        
-    Returns:
-        Tuple containing:
-        - pvi_values: Array of PVI indices (length N - lag)
-        - kurtosis_val: Kurtosis of the increment magnitudes
-        - rms_val: RMS value of the increments (for context/normalization check)
+    r = np.asarray(positions, dtype=np.float64)
+    pairs = [(i, j) for i in range(4) for j in range(i + 1, 4)]
+    d = np.stack([np.linalg.norm(r[:, i] - r[:, j], axis=1) for i, j in pairs], axis=1)
+    mean_edge = d.mean(axis=1)
+    a = r[:, 1] - r[:, 0]
+    b = r[:, 2] - r[:, 0]
+    c = r[:, 3] - r[:, 0]
+    volume = np.abs(np.einsum('ij,ij->i', a, np.cross(b, c))) / 6.0
+    ideal = mean_edge ** 3 / (6.0 * np.sqrt(2.0))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        q_rr = np.cbrt(volume / ideal)
+
+    rel = r - r.mean(axis=1, keepdims=True)
+    tensor = np.einsum('nsi,nsj->nij', rel, rel) / 4.0
+    eig = np.sort(np.linalg.eigvalsh(tensor), axis=1)[:, ::-1]
+    axes = np.sqrt(np.clip(eig, 0.0, None))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        elongation = 1.0 - axes[:, 1] / axes[:, 0]
+        planarity = 1.0 - axes[:, 2] / axes[:, 1]
+    return {'mean_sep': mean_edge, 'min_sep': d.min(axis=1), 'max_sep': d.max(axis=1),
+            'q_rr': q_rr, 'elongation': elongation, 'planarity': planarity}
+
+
+# =============================================================================
+# PLASMA PARAMETERS
+# =============================================================================
+
+_E = 1.602176634e-19       # C
+_ME = 9.1093837015e-31     # kg
+_MP = 1.67262192369e-27    # kg
+_MU0 = 1.25663706212e-6    # H/m
+_EPS0 = 8.8541878128e-12   # F/m
+_C = 299792458.0           # m/s
+
+
+def plasma_parameters(b_nt: float, n_i: float, n_e: float, t_i_ev: float, t_e_ev: float,
+                      v_kms: float) -> Dict[str, Tuple[float, str]]:
+    """Characteristic plasma scales for a proton-electron plasma.
+
+    Inputs: |B| in nT, densities in cm^-3, scalar temperatures in eV, flow speed in km/s.
+    Thermal speed v_th = sqrt(2 k T / m). Gyroradius rho = v_th / Omega_c.
+    Taylor frequencies f = V / (2 pi L) map each length L onto the
+    spacecraft-frame frequency axis of a spectrum (valid when V >> V_A).
+    Returns {name: (value, unit)}.
     """
-    if len(vectors) <= lag:
-        return np.array([]), 0.0, 0.0
-        
-    # 1. Vector Increments: B(t + tau) - B(t)
-    # Using numpy slicing for efficiency
-    delta_b = vectors[lag:] - vectors[:-lag]
-    
-    # 2. Magnitude of increments: |Delta B|
-    # Norm along axis 1 (components)
-    increment_magnitude = np.linalg.norm(delta_b, axis=1)
-    
-    # 3. Reference mean square (Second Moment)
-    # <|Delta B|^2>
-    mean_sq_increment = np.mean(increment_magnitude**2)
-    rms_increment = np.sqrt(mean_sq_increment)
-    
-    if rms_increment == 0:
-        return np.zeros_like(increment_magnitude), 0.0, 0.0
-        
-    # 4. PVI Calculation
-    pvi_values = increment_magnitude / rms_increment
-    
-    # 5. Kurtosis of increments (measure of intermittency)
-    # Fourth standardized moment of the increments
-    from scipy.stats import kurtosis
-    k_val = kurtosis(increment_magnitude, fisher=True) # Fisher's definition (normal = 0.0) -> Excess Kurtosis
-    # But usually in PVI literature, they quote standard kurtosis (normal = 3.0) or excess?
-    # User said: "calculate the Kurtosis of the magnetic field increments".
-    # Let's provide Pearson kurtosis (normal=3) as it scales with <PVI^4>.
-    k_val_pearson = kurtosis(increment_magnitude, fisher=False)
-    
-    return pvi_values, k_val_pearson, rms_increment
+    b = b_nt * 1e-9
+    ni, ne = n_i * 1e6, n_e * 1e6
+    ti, te = t_i_ev * _E, t_e_ev * _E
+    v = v_kms * 1e3
+    p_b = b * b / (2 * _MU0)
+    omega_ci = _E * b / _MP
+    omega_ce = _E * b / _ME
+    omega_pi = np.sqrt(ni * _E ** 2 / (_EPS0 * _MP))
+    omega_pe = np.sqrt(ne * _E ** 2 / (_EPS0 * _ME))
+    vth_i = np.sqrt(2 * ti / _MP)
+    vth_e = np.sqrt(2 * te / _ME)
+    d_i, d_e = _C / omega_pi, _C / omega_pe
+    rho_i, rho_e = vth_i / omega_ci, vth_e / omega_ce
+    v_a = b / np.sqrt(_MU0 * ni * _MP)
+    two_pi = 2 * np.pi
+    return {
+        '|B|': (b_nt, 'nT'),
+        'Ion density n_i': (n_i, 'cm⁻³'),
+        'Electron density n_e': (n_e, 'cm⁻³'),
+        'Ion temperature T_i': (t_i_ev, 'eV'),
+        'Electron temperature T_e': (t_e_ev, 'eV'),
+        'Flow speed |V_i|': (v_kms, 'km/s'),
+        'Ion beta β_i': (ni * ti / p_b, ''),
+        'Electron beta β_e': (ne * te / p_b, ''),
+        'Alfvén speed V_A': (v_a / 1e3, 'km/s'),
+        'Alfvén Mach number V/V_A': (v / v_a, ''),
+        'Ion gyrofrequency f_ci': (omega_ci / two_pi, 'Hz'),
+        'Lower hybrid frequency f_LH': (np.sqrt(omega_ci * omega_ce) / two_pi, 'Hz'),
+        'Electron gyrofrequency f_ce': (omega_ce / two_pi, 'Hz'),
+        'Ion plasma frequency f_pi': (omega_pi / two_pi, 'Hz'),
+        'Electron plasma frequency f_pe': (omega_pe / two_pi, 'Hz'),
+        'Ion inertial length d_i': (d_i / 1e3, 'km'),
+        'Ion gyroradius ρ_i': (rho_i / 1e3, 'km'),
+        'Electron inertial length d_e': (d_e / 1e3, 'km'),
+        'Electron gyroradius ρ_e': (rho_e / 1e3, 'km'),
+        'Taylor frequency of d_i': (v / (two_pi * d_i), 'Hz'),
+        'Taylor frequency of ρ_i': (v / (two_pi * rho_i), 'Hz'),
+        'Taylor frequency of d_e': (v / (two_pi * d_e), 'Hz'),
+        'Taylor frequency of ρ_e': (v / (two_pi * rho_e), 'Hz'),
+    }
+
+
+# =============================================================================
+# KERNEL DENSITY ESTIMATE WITH A CHOICE OF KERNEL
+# =============================================================================
+
+def _kernel(name: str, u: np.ndarray) -> np.ndarray:
+    """Kernel shapes in the scikit-learn convention: bandwidth h is the support half-width
+    (compact kernels) or the scale (Gaussian, exponential)."""
+    a = np.abs(u)
+    if name == 'gaussian':
+        return np.exp(-0.5 * u * u)
+    if name == 'tophat':
+        return (a < 1).astype(float)
+    if name == 'epanechnikov':
+        return np.clip(1 - u * u, 0, None)
+    if name == 'exponential':
+        return np.exp(-a)
+    if name == 'linear':
+        return np.clip(1 - a, 0, None)
+    if name == 'cosine':
+        return np.where(a < 1, np.cos(np.pi * u / 2), 0.0)
+    raise ValueError(f"unknown kernel {name}")
+
+
+def silverman_bandwidth(x: np.ndarray) -> float:
+    """h = 0.9 min(sigma, IQR/1.34) n^(-1/5) (Silverman 1986)."""
+    x = x[np.isfinite(x)]
+    if len(x) < 2:
+        return 1.0
+    q75, q25 = np.percentile(x, [75, 25])
+    s = min(np.std(x, ddof=1), (q75 - q25) / 1.34) or np.std(x, ddof=1) or 1.0
+    return 0.9 * s * len(x) ** (-0.2)
+
+
+def kde_binned(data: np.ndarray, kernel: str = 'gaussian', bw_scale: float = 1.0,
+               n_points: int = 512) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Kernel density estimate on a grid, by linear binning and convolution.
+
+    Uses every sample (no subsampling), cost O(n + G log G). Returns (x, density, h).
+    """
+    x = np.asarray(data, dtype=np.float64)
+    x = x[np.isfinite(x)]
+    if len(x) < 2 or np.ptp(x) == 0:
+        return np.array([]), np.array([]), 0.0
+    h = silverman_bandwidth(x) * bw_scale
+    reach = 4 * h if kernel in ('gaussian', 'exponential') else h
+    if kernel == 'exponential':
+        reach = 8 * h
+    lo, hi = x.min() - reach, x.max() + reach
+    grid = np.linspace(lo, hi, n_points)
+    dx = grid[1] - grid[0]
+    # Linear binning: each sample shares its weight between the two nearest nodes
+    pos = (x - lo) / dx
+    i = np.clip(np.floor(pos).astype(int), 0, n_points - 2)
+    w = pos - i
+    counts = np.bincount(i, 1 - w, n_points) + np.bincount(i + 1, w, n_points)
+    m = int(np.ceil(reach / dx))
+    k = _kernel(kernel, np.arange(-m, m + 1) * dx / h)
+    from scipy.signal import fftconvolve
+    dens = fftconvolve(counts, k, mode='same')
+    dens = np.clip(dens, 0, None)
+    area = dens.sum() * dx
+    return grid, dens / area if area > 0 else dens, h
+
+
+# =============================================================================
+# INTERVAL STATISTICS
+# =============================================================================
+
+def correlation_time(x: np.ndarray, dt: float) -> float:
+    """Time for the autocorrelation of x to fall to 1/e (seconds). NaN if it never does.
+
+    Gaps are filled by linear interpolation; the mean is removed first.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[:, None]
+    n = len(x)
+    if n < 8:
+        return float('nan')
+    idx = np.arange(n)
+    acf = np.zeros(n)
+    for c in range(x.shape[1]):
+        col = x[:, c]
+        ok = np.isfinite(col)
+        if ok.sum() < 8:
+            continue
+        col = np.interp(idx, idx[ok], col[ok])
+        col = col - col.mean()
+        f = np.fft.rfft(col, 2 * n)
+        acf += np.fft.irfft(f * np.conj(f))[:n]
+    if acf[0] <= 0:
+        return float('nan')
+    acf /= acf[0]
+    below = np.nonzero(acf < np.exp(-1))[0]
+    if not len(below):
+        return float('nan')
+    j = below[0]
+    # Linear interpolation between j-1 and j
+    a0, a1 = acf[j - 1], acf[j]
+    frac = (a0 - np.exp(-1)) / (a0 - a1) if a0 != a1 else 0.0
+    return float((j - 1 + frac) * dt)
+
+
+def extended_statistics(x: np.ndarray, dt: float) -> Dict[str, float]:
+    """Moments, robust spread and the effective sample size of one series."""
+    from scipy import stats
+    finite = x[np.isfinite(x)]
+    n = len(finite)
+    if n < 4:
+        raise ValueError(f"Insufficient data points: {n}")
+    mean = float(np.mean(finite))
+    std = float(np.std(finite, ddof=1))
+    p = np.percentile(finite, [1, 5, 25, 50, 75, 95, 99])
+    tau_c = correlation_time(x, dt)
+    duration = len(x) * dt
+    n_eff = duration / tau_c if np.isfinite(tau_c) and tau_c > 0 else float('nan')
+    n_eff = min(n_eff, n) if np.isfinite(n_eff) else n_eff
+    skew = float(stats.skew(finite))
+    kurt = float(stats.kurtosis(finite, fisher=False))
+    return {
+        'mean': mean, 'median': float(p[3]), 'std': std, 'rms': float(np.sqrt(np.mean(finite ** 2))),
+        'min': float(finite.min()), 'max': float(finite.max()),
+        'p1': float(p[0]), 'p5': float(p[1]), 'p95': float(p[5]), 'p99': float(p[6]),
+        'iqr': float(p[4] - p[2]), 'mad': float(stats.median_abs_deviation(finite, scale='normal')),
+        'cv': std / abs(mean) if mean else float('nan'),
+        'skewness': skew, 'flatness': kurt,
+        'skew_err': float(np.sqrt(6 / n_eff)) if np.isfinite(n_eff) and n_eff > 0 else float('nan'),
+        'flat_err': float(np.sqrt(24 / n_eff)) if np.isfinite(n_eff) and n_eff > 0 else float('nan'),
+        'tau_c': tau_c, 'n_eff': n_eff, 'n': n, 'n_nan': int(len(x) - n),
+        'sem': std / np.sqrt(n_eff) if np.isfinite(n_eff) and n_eff > 0 else float('nan'),
+    }
+
+
+def data_quality(index: np.ndarray) -> Dict[str, float]:
+    """Cadence, gaps and coverage of a time index (datetime64)."""
+    t = np.asarray(index, dtype='datetime64[ns]').astype('int64') / 1e9
+    if len(t) < 2:
+        return {'dt': float('nan'), 'gaps': 0, 'gap_time': 0.0, 'coverage': float('nan'), 'duration': 0.0}
+    d = np.diff(t)
+    dt = float(np.median(d))
+    gap = d > 1.5 * dt
+    duration = float(t[-1] - t[0] + dt)
+    gap_time = float(np.sum(d[gap] - dt))
+    return {'dt': dt, 'gaps': int(gap.sum()), 'gap_time': gap_time,
+            'coverage': 1 - gap_time / duration if duration > 0 else float('nan'),
+            'duration': duration, 'longest_gap': float(d[gap].max() - dt) if gap.any() else 0.0}
+
+
+# =============================================================================
+# INCREMENTS, PVI, STRUCTURE FUNCTIONS, SCALE-DEPENDENT KURTOSIS
+# =============================================================================
+
+def pvi_series(vectors: np.ndarray, lag: int, window: Optional[int] = None) -> Tuple[np.ndarray, float]:
+    """Partial variance of increments (Greco et al. 2008, 2018).
+
+    PVI(t, tau) = |dB(t, tau)| / sqrt(<|dB(t, tau)|^2>),  dB = B(t + tau) - B(t).
+    The average <...> is over the whole interval (window=None) or over a centred
+    moving window of `window` increments, which should span many correlation times.
+    Returns (pvi, rms) with rms the global RMS increment.
+    """
+    v = np.asarray(vectors, dtype=np.float64)
+    if v.ndim == 1:
+        v = v[:, None]
+    if len(v) <= lag:
+        return np.array([]), 0.0
+    d2 = np.sum((v[lag:] - v[:-lag]) ** 2, axis=1)
+    mag = np.sqrt(d2)
+    rms = float(np.sqrt(np.nanmean(d2)))
+    if window and window < len(d2):
+        ok = np.isfinite(d2)
+        c = np.concatenate([[0.0], np.cumsum(np.where(ok, d2, 0.0))])
+        k = np.concatenate([[0], np.cumsum(ok)])
+        half = window // 2
+        i = np.arange(len(d2))
+        lo, hi = np.clip(i - half, 0, len(d2)), np.clip(i + half + 1, 0, len(d2))
+        with np.errstate(invalid='ignore', divide='ignore'):
+            local = (c[hi] - c[lo]) / (k[hi] - k[lo])
+        return mag / np.sqrt(local), rms
+    return (mag / rms if rms > 0 else np.zeros_like(mag)), rms
+
+
+def pvi_events(pvi: np.ndarray, times: np.ndarray, threshold: float, dt: float, max_events: int = 50):
+    """Contiguous runs above threshold: list of dicts (peak time, peak PVI, duration s)."""
+    above = np.isfinite(pvi) & (pvi > threshold)
+    if not above.any():
+        return [], 0
+    edges = np.diff(np.concatenate([[0], above.astype(np.int8), [0]]))
+    starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
+    events = []
+    for s, e in zip(starts, ends):
+        j = s + int(np.argmax(pvi[s:e]))
+        events.append({'time': times[j], 'peak': float(pvi[j]), 'duration': (e - s) * dt})
+    events.sort(key=lambda ev: -ev['peak'])
+    return events[:max_events], len(starts)
+
+
+def log_lags(n: int, max_lag: Optional[int] = None, count: int = 40) -> np.ndarray:
+    max_lag = max_lag or max(2, n // 10)
+    return np.unique(np.logspace(0, np.log10(max(1, max_lag)), count).astype(int))
+
+
+def structure_functions(vectors: np.ndarray, lags: np.ndarray, orders=(1, 2, 3, 4, 5, 6),
+                        max_samples: int = 2_000_000) -> Dict[str, np.ndarray]:
+    """Structure functions and scale-dependent kurtosis of a (N, ncomp) series.
+
+    S_p(tau) = <|dB(tau)|^p> with |dB| the magnitude of the vector increment.
+    K(tau)   = <dB_i^4> / <dB_i^2>^2 for each component, averaged over components
+               (Gaussian 3; the usual intermittency measure, e.g. Chasapis et al. 2017).
+    Long series are averaged over every k-th increment so each lag uses at most
+    max_samples increments (all increments are still a valid, unbiased sample).
+    """
+    v = np.asarray(vectors, dtype=np.float64)
+    if v.ndim == 1:
+        v = v[:, None]
+    n = len(v)
+    out = {f'S{p}': np.full(len(lags), np.nan) for p in orders}
+    out['K'] = np.full(len(lags), np.nan)
+    out['K_comp'] = np.full((len(lags), v.shape[1]), np.nan)
+    out['count'] = np.zeros(len(lags), dtype=np.int64)
+    for i, lag in enumerate(lags):
+        if lag >= n - 4:
+            break
+        d = v[lag:] - v[:-lag]
+        step = max(1, len(d) // max_samples)
+        d = d[::step]
+        d = d[np.all(np.isfinite(d), axis=1)]
+        if len(d) < 10:
+            continue
+        mag = np.sqrt(np.sum(d * d, axis=1))
+        for p in orders:
+            out[f'S{p}'][i] = np.mean(mag ** p)
+        m2 = np.mean(d * d, axis=0)
+        m4 = np.mean(d ** 4, axis=0)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            kc = m4 / m2 ** 2
+        out['K_comp'][i] = kc
+        out['K'][i] = np.nanmean(kc)
+        out['count'][i] = len(d)
+    return out
+
+
+def scaling_exponents(lags_s: np.ndarray, sf: Dict[str, np.ndarray], orders, tau_range,
+                      ess: bool = False) -> Dict[int, Tuple[float, float]]:
+    """zeta_p from log-log fits of S_p against tau (or against S_3 for extended self-similarity,
+    Benzi et al. 1993). Returns {p: (zeta, std error)}."""
+    from scipy import stats
+    sel = (lags_s >= tau_range[0]) & (lags_s <= tau_range[1])
+    res = {}
+    for p in orders:
+        y = sf[f'S{p}'][sel]
+        x = sf['S3'][sel] if ess else lags_s[sel]
+        ok = np.isfinite(x) & np.isfinite(y) & (x > 0) & (y > 0)
+        if ok.sum() < 3:
+            res[p] = (float('nan'), float('nan'))
+            continue
+        fit = stats.linregress(np.log10(x[ok]), np.log10(y[ok]))
+        zeta = fit.slope if not ess else fit.slope  # relative to zeta_3 = 1 under ESS
+        res[p] = (float(zeta), float(fit.stderr))
+    return res
+
+
+# =============================================================================
+# CONTINUOUS WAVELET TRANSFORM (MORLET)
+# =============================================================================
+
+MORLET_W0 = 6.0
+_FOURIER_FACTOR = 4 * np.pi / (MORLET_W0 + np.sqrt(2 + MORLET_W0 ** 2))   # period / scale
+
+
+def morlet_cwt_power(x: np.ndarray, dt: float, freqs: np.ndarray) -> np.ndarray:
+    """Morlet wavelet power as a spectral density, shape (len(freqs), N), float32.
+
+    Torrence & Compo (1998) normalisation: each scale has unit energy, so for white
+    noise of variance s2 the mean |W|^2 is s2. Multiplying by 2 dt gives a one-sided
+    PSD in units^2/Hz that matches a Fourier (Welch) spectrum on average.
+    x: (N,) or (N, ncomp); components are summed (trace power). NaN are interpolated.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[:, None]
+    n = len(x)
+    idx = np.arange(n)
+    npad = 1 << int(np.ceil(np.log2(n)))
+    omega = 2 * np.pi * np.fft.fftfreq(npad, dt)
+    scales = 1.0 / (freqs * _FOURIER_FACTOR)
+    power = np.zeros((len(freqs), n), dtype=np.float32)
+    for c in range(x.shape[1]):
+        col = x[:, c]
+        ok = np.isfinite(col)
+        if ok.sum() < 8:
+            continue
+        col = np.interp(idx, idx[ok], col[ok])
+        col = col - col.mean()
+        fx = np.fft.fft(col, npad)
+        for k, s in enumerate(scales):
+            psi = np.sqrt(2 * np.pi * s / dt) * np.pi ** -0.25 * np.exp(-0.5 * (s * omega - MORLET_W0) ** 2)
+            psi[omega <= 0] = 0.0
+            w = np.fft.ifft(fx * psi)[:n]
+            power[k] += (w.real ** 2 + w.imag ** 2).astype(np.float32)
+    return power * np.float32(2 * dt)
+
+
+def cone_of_influence(n: int, dt: float) -> np.ndarray:
+    """Lowest frequency (Hz) free of edge effects at each sample: e-folding time sqrt(2) s."""
+    t = np.minimum(np.arange(n), np.arange(n)[::-1]) * dt + dt / 2
+    return 1.0 / (_FOURIER_FACTOR * np.sqrt(2) * t)
+
+
+# =============================================================================
+# SPECTRAL RANGES: PIECEWISE POWER LAWS WITHOUT OVERLAP
+# =============================================================================
+
+def log_bin_spectrum(f: np.ndarray, p: np.ndarray, per_decade: int = 20):
+    """Average a spectrum in equal log-frequency bins (geometric means)."""
+    ok = (f > 0) & (p > 0) & np.isfinite(p)
+    lf, lp = np.log10(f[ok]), np.log10(p[ok])
+    if len(lf) < 4:
+        return lf, lp
+    edges = np.arange(lf.min(), lf.max() + 1.0 / per_decade, 1.0 / per_decade)
+    which = np.digitize(lf, edges)
+    xs, ys = [], []
+    for b in np.unique(which):
+        m = which == b
+        xs.append(lf[m].mean())
+        ys.append(lp[m].mean())
+    return np.array(xs), np.array(ys)
+
+
+def _segment_cost(x, y):
+    """Prefix sums so the least-squares error of a line on x[i:j] costs O(1)."""
+    c = lambda a: np.concatenate([[0.0], np.cumsum(a)])
+    return c(np.ones_like(x)), c(x), c(y), c(x * x), c(x * y), c(y * y)
+
+
+def _sse(S, i, j):
+    n = S[0][j] - S[0][i]
+    sx, sy, sxx, sxy, syy = (S[k][j] - S[k][i] for k in range(1, 6))
+    vx = sxx - sx * sx / n
+    if vx <= 0:
+        return syy - sy * sy / n
+    b = (sxy - sx * sy / n) / vx
+    return max(0.0, syy - sy * sy / n - b * (sxy - sx * sy / n))
+
+
+def spectral_breaks(f: np.ndarray, p: np.ndarray, max_ranges: int = 4, min_decades: float = 0.35,
+                    min_slope_change: float = 0.3, f_lo: float = None, f_hi: float = None):
+    """Split a spectrum into contiguous, non-overlapping power-law ranges.
+
+    The spectrum is log-binned (20 bins per decade), then the best split into k
+    straight lines (least squares in log-log) is found exactly by dynamic programming
+    for k = 1..max_ranges; k is chosen by the Bayesian information criterion. Adjacent
+    ranges whose slopes differ by less than min_slope_change are merged.
+    Returns a list of (f_start, f_end) in Hz.
+    """
+    x, y = log_bin_spectrum(f, p)
+    sel = np.ones_like(x, dtype=bool)
+    if f_lo:
+        sel &= x >= np.log10(f_lo)
+    if f_hi:
+        sel &= x <= np.log10(f_hi)
+    x, y = x[sel], y[sel]
+    n = len(x)
+    if n < 8:
+        return [(10 ** x[0], 10 ** x[-1])] if n else []
+    min_pts = max(4, int(round(min_decades * 20)))
+    S = _segment_cost(x, y)
+    INF = float('inf')
+    best = {}
+    cost = [[INF] * (n + 1) for _ in range(max_ranges + 1)]
+    back = [[-1] * (n + 1) for _ in range(max_ranges + 1)]
+    cost[0][0] = 0.0
+    for k in range(1, max_ranges + 1):
+        for j in range(k * min_pts, n + 1):
+            for i in range((k - 1) * min_pts, j - min_pts + 1):
+                if cost[k - 1][i] == INF:
+                    continue
+                c = cost[k - 1][i] + _sse(S, i, j)
+                if c < cost[k][j]:
+                    cost[k][j], back[k][j] = c, i
+        if cost[k][n] < INF:
+            cuts, j = [], n
+            for kk in range(k, 0, -1):
+                i = back[kk][j]
+                cuts.append((i, j))
+                j = i
+            best[k] = (cost[k][n], cuts[::-1])
+    bic = {k: n * np.log(max(c, 1e-12) / n) + 3 * k * np.log(n) for k, (c, _) in best.items()}
+    k_best = min(bic, key=bic.get)
+    segs = best[k_best][1]
+
+    def slope(i, j):
+        return np.polyfit(x[i:j], y[i:j], 1)[0]
+    merged = True
+    while merged and len(segs) > 1:
+        merged = False
+        for a in range(len(segs) - 1):
+            if abs(slope(*segs[a]) - slope(*segs[a + 1])) < min_slope_change:
+                segs = segs[:a] + [(segs[a][0], segs[a + 1][1])] + segs[a + 2:]
+                merged = True
+                break
+    # Boundaries sit half-way between the last bin of one range and the first of the next
+    out = []
+    for a, (i, j) in enumerate(segs):
+        lo = x[i] if a == 0 else 0.5 * (x[i - 1] + x[i])
+        hi = x[j - 1] if a == len(segs) - 1 else 0.5 * (x[j - 1] + x[j])
+        out.append((10 ** lo, 10 ** hi))
+    return out
+
+
+def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
+    """Power-law fit on the log-binned spectrum within [lo, hi]: (alpha, stderr, A)."""
+    from scipy import stats
+    x, y = log_bin_spectrum(f, p)
+    m = (x >= np.log10(lo) - 1e-9) & (x <= np.log10(hi) + 1e-9)
+    if m.sum() < 3:
+        raise ValueError("fewer than 3 points in range")
+    r = stats.linregress(x[m], y[m])
+    return float(r.slope), float(r.stderr), float(10 ** r.intercept)
+
+
+def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
+               ion_f: Optional[float] = None, electron_f: Optional[float] = None,
+               prev_alpha: Optional[float] = None, f_nyquist: Optional[float] = None) -> str:
+    """Physical name of a spectral range, from its slope and, when known, where it sits
+    against the Taylor-shifted ion and electron scales."""
+    mid = np.sqrt(lo * hi)
+    if f_nyquist and lo >= 0.4 * f_nyquist:
+        # The on-board anti-alias filters cut the top octave below Nyquist
+        return "Instrument roll-off"
+    if position == count - 1 and prev_alpha is not None and alpha > prev_alpha + 1.0 and alpha > -1.6:
+        return "Noise floor"
+    if ion_f and electron_f:
+        if mid > electron_f:
+            return "Sub-electron (dissipation)"
+        if mid > ion_f:
+            return "Sub-ion (kinetic)"
+        return "Injection (energy-containing)" if alpha > -1.3 else "Inertial"
+    if alpha > -1.3:
+        return "Injection (energy-containing)" if position == 0 else "Transition"
+    if alpha > -2.1:
+        return "Inertial"
+    if alpha > -3.4:
+        return "Sub-ion (kinetic)"
+    return "Sub-electron (dissipation)"

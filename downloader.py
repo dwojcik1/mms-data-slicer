@@ -423,6 +423,7 @@ def _sdc_fetch(file_name: str, size: int) -> Path:
         return path
     tmp = path.with_name(f"{file_name}.{threading.get_ident()}.part")
     session = _get_requests_session()
+    t0 = time.monotonic()
     with session.get(f"{SDC_API}/download/science", params={'file': file_name},
                      stream=True, timeout=HTTP_TIMEOUT) as response:
         response.raise_for_status()
@@ -431,7 +432,53 @@ def _sdc_fetch(file_name: str, size: int) -> Path:
                 if chunk:
                     f.write(chunk)
     os.replace(tmp, path)
+    _note_throughput(path.stat().st_size, time.monotonic() - t0)
     return path
+
+
+# Measured SDC download speed (bytes/s), used for load-time estimates
+_throughput = {'bps': 4e6}
+
+
+def _note_throughput(nbytes: int, seconds: float):
+    if nbytes > 2_000_000 and seconds > 0.2:
+        _throughput['bps'] = 0.7 * _throughput['bps'] + 0.3 * (nbytes / seconds)
+
+
+def download_estimate(sdc_specs: List[dict], start_time: datetime, end_time: datetime) -> Dict[str, float]:
+    """Files a load would read: total size, size not yet in the local cache, expected seconds."""
+    files = {}
+    for spec in sdc_specs:
+        spec = {k: (v.lower() if isinstance(v, str) else v) for k, v in spec.items()}
+        for name, size in _sdc_list_files(start_time=start_time, end_time=end_time, **spec):
+            files[name] = size
+    missing = sum(size for name, size in files.items()
+                  if not ((SDC_FILE_DIR / name).exists() and (SDC_FILE_DIR / name).stat().st_size == size))
+    # Parallel downloads run a little faster than one stream; parsing adds ~1 s per 100 MB
+    seconds = missing / (_throughput['bps'] * min(MAX_DOWNLOAD_WORKERS, 2)) + sum(files.values()) / 1e8
+    return {'files': len(files), 'total': sum(files.values()), 'missing': missing, 'seconds': seconds}
+
+
+def sdc_day_files(probe: str, instrument: str, rate: str, level: str, descriptor: Optional[str],
+                  day: str) -> List[Tuple[str, int]]:
+    """(start time ISO, size) of every file of one product that starts on this UTC day."""
+    d0 = datetime.strptime(day, '%Y-%m-%d')
+    params = {
+        'sc_ids': f'mms{probe}', 'instrument_ids': SDC_INSTRUMENT_IDS.get(instrument, instrument),
+        'data_rate_modes': rate, 'data_levels': level,
+        'start_date': day, 'end_date': (d0 + timedelta(days=1)).strftime('%Y-%m-%d'),
+    }
+    if descriptor:
+        params['descriptors'] = descriptor
+    r = _get_requests_session().get(f"{SDC_API}/file_info/science", params=params, timeout=(5, 20))
+    r.raise_for_status()
+    latest = {}
+    for f in r.json().get('files', []):
+        stem, ver = _version_key(f['file_name'])
+        if stem not in latest or ver > latest[stem][0]:
+            latest[stem] = (ver, f)
+    out = sorted((f['timetag'], int(f.get('file_size') or 0)) for _, f in latest.values())
+    return [o for o in out if o[0][:10] == day]
 
 
 def _trim_sdc_cache():
@@ -1000,3 +1047,45 @@ def export_sdc_files(sdc_specs: List[dict], trange: List[str]) -> Tuple[str, str
         for p in paths:
             zf.write(p, arcname=p.name)
     return str(zip_path), name
+
+
+# ============================================================================
+# Mission events (burst segments, survey regions, mode changes)
+# ============================================================================
+
+SDC_EVENTS = "https://lasp.colorado.edu/mms/sdc/public/service/latis/mms_events_view.csv"
+
+
+def sdc_events(start: datetime, end: datetime) -> pd.DataFrame:
+    """Events from the SDC events database that start in [start, end).
+
+    Columns: start, end (datetime64), type, sc ('mms' for the whole formation
+    or 'mms1'..'mms4') and description, the SITL comment for burst segments.
+    The same service backs mms_load_brst_segments / mms_load_sroi_segments in PySPEDAS.
+    """
+    query = ("?start_time_utc,end_time_utc,event_type,sc_id,description"
+             f"&start_time_utc>={start:%Y-%m-%dT%H:%M:%S}&start_time_utc<{end:%Y-%m-%dT%H:%M:%S}")
+    r = _get_requests_session().get(SDC_EVENTS + query, timeout=(5, 30))
+    r.raise_for_status()
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(r.text)))[1:]
+    # The description is the last field and may itself contain commas
+    records = [(row[0], row[1], row[2], row[3], ",".join(row[4:]).strip()) for row in rows if len(row) >= 4]
+    df = pd.DataFrame(records, columns=['start', 'end', 'type', 'sc', 'description'])
+    df['start'] = pd.to_datetime(df['start'])
+    df['end'] = pd.to_datetime(df['end'])
+    return df.sort_values('start', ignore_index=True)
+
+
+def burst_intervals(events: pd.DataFrame) -> pd.DataFrame:
+    """Merge back-to-back burst segments that share a SITL comment into one interval."""
+    seg = events[events['type'] == 'burst_segment'].sort_values('start')
+    out = []
+    for row in seg.itertuples(index=False):
+        if out and row.description == out[-1]['comment'] and row.start <= out[-1]['end'] + pd.Timedelta(seconds=1):
+            out[-1]['end'] = max(out[-1]['end'], row.end)
+            out[-1]['segments'] += 1
+        else:
+            out.append({'start': row.start, 'end': row.end, 'segments': 1, 'comment': row.description})
+    return pd.DataFrame(out, columns=['start', 'end', 'segments', 'comment'])

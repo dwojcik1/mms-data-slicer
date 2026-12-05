@@ -15,3 +15,6 @@ disableWidgetStateDuplicationWarning = true
 
 [browser]
 gatherUsageStats = true
+
+[client]
+toolbarMode = "minimal"

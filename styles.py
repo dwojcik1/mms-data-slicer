@@ -540,6 +540,101 @@ def _get_cached_css() -> str:
         display: block;
         margin-top: 4px;
     }}
+    .ack .author {{
+        margin: 12px 0 0;
+    }}
+    .ack .author a {{
+        display: inline;
+    }}
+    .load-item {{
+        padding: 6px 0;
+        font-size: 0.875rem;
+        color: {TEXT_PRIMARY};
+    }}
+    .sidebar-author {{
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid {HAIRLINE};
+        font-size: 0.8125rem;
+        color: {TEXT_MUTED};
+    }}
+
+    /* Sidebar command centre: compact section labels, a card for the loaded request */
+    .sb-label {{
+        font-size: 0.6875rem;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: {TEXT_MUTED};
+        margin: 14px 0 6px 0;
+        padding-top: 10px;
+        border-top: 1px solid {HAIRLINE};
+    }}
+    .sb-label.first {{ border-top: none; padding-top: 0; margin-top: 4px; }}
+    .sb-card {{
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        color: {TEXT_SECONDARY};
+        padding: 8px 10px;
+        border: 1px solid {HAIRLINE};
+        border-radius: 8px;
+        background: {BG_CARD};
+        margin-bottom: 6px;
+    }}
+    .sb-card b {{ color: {TEXT_PRIMARY}; font-weight: 600; }}
+    .sb-card .mono {{ font-family: {MONO}; font-size: 0.75rem; }}
+    section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.45rem; }}
+    section[data-testid="stSidebar"] .stButton button {{ min-height: 2.1rem; padding: 0.2rem 0.6rem; }}
+    [data-testid="stSidebarNav"] {{ padding-top: 0.25rem; }}
+    [data-testid="stSidebarNavItems"] {{ padding-bottom: 0.25rem; }}
+    [data-testid="stNavSectionHeader"] {{
+        font-size: 0.6875rem !important;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: {TEXT_MUTED} !important;
+        margin-top: 0.35rem !important;
+        padding-top: 0 !important;
+    }}
+    [data-testid="stSidebarNavLink"] {{ min-height: 1.9rem; padding-top: 0.1rem; padding-bottom: 0.1rem; }}
+    [data-testid="stSidebarNavLink"] span {{ font-size: 0.875rem; }}
+    [data-testid="stSidebarNavLink"][aria-current="page"] {{ background: {ACCENT_WASH} !important; }}
+
+    /* Banner on the data form when data are already loaded */
+    .loaded-banner {{
+        font-size: 0.875rem;
+        color: {TEXT_SECONDARY};
+        padding: 8px 12px;
+        border: 1px solid {HAIRLINE};
+        border-left: 3px solid {ACCENT};
+        border-radius: 8px;
+        background: {BG_CARD};
+    }}
+    .loaded-banner span {{ color: {ACCENT_INK}; font-weight: 600; margin-right: 6px; }}
+
+    /* Group headers in statistics tables */
+    table.lab-stats tr.grp td {{
+        color: {TEXT_MUTED} !important;
+        font-family: inherit !important;
+        text-align: left !important;
+        font-size: 0.6875rem;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        padding-top: 12px !important;
+        border-top: none !important;
+    }}
+
+    /* PSD details line under the spectrum */
+    .psd-details {{
+        font-size: 0.8125rem;
+        line-height: 1.6;
+        color: {TEXT_MUTED};
+        margin-top: 10px;
+        padding: 8px 12px;
+        border: 1px solid {HAIRLINE};
+        border-radius: 8px;
+        background: {BG_CARD};
+    }}
+    .psd-details b {{ color: {TEXT_SECONDARY}; font-weight: 600; }}
 
     /* ======================================================================
        MISSION INFO DIALOG
