@@ -680,10 +680,10 @@ def create_psd_plot(
             if tr is not None:
                 ref_traces.append(tr)
 
-            # Dissipation ~ -2.8 slope (dissipation range)
+            # Sub-ion range, slope about -2.8
             tr = _ref_segment(
                 f_diss_min, f_diss_max, -2.8,
-                'f⁻²·⁸ (Dissipation)', 'dashdot'
+                'f<sup>−2.8</sup> (sub-ion)', 'dashdot'
             )
             if tr is not None:
                 ref_traces.append(tr)

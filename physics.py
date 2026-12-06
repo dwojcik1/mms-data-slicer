@@ -1219,27 +1219,66 @@ def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
     return float(r.slope), float(r.stderr), float(10 ** r.intercept)
 
 
+# Typical spectral indices of the magnetic spectrum in each range, for the table
+RANGE_TYPICAL = {
+    "Energy-containing range": "≈ −1",
+    "Inertial range": "−5/3 to −3/2",
+    "Ion transition range": "steeper, often −3 to −4",
+    "Sub-ion (kinetic) range": "≈ −2.8",
+    "Electron transition": "steepening",
+    "Sub-electron range": "−3.5 to −4, or exponential",
+    "Instrument roll-off": "",
+    "Noise floor": "flattens",
+}
+
+
 def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
-               ion_f: Optional[float] = None, electron_f: Optional[float] = None,
-               prev_alpha: Optional[float] = None, f_nyquist: Optional[float] = None) -> str:
-    """Physical name of a spectral range, from its slope and, when known, where it sits
-    against the Taylor-shifted ion and electron scales."""
-    mid = np.sqrt(lo * hi)
+               f_corr: Optional[float] = None, ion_f: Optional[float] = None,
+               electron_f: Optional[float] = None, prev_alpha: Optional[float] = None,
+               f_nyquist: Optional[float] = None) -> str:
+    """Name a spectral range from where it sits against the characteristic frequencies.
+
+    The boundaries are scales, not slopes (Bruno and Carbone 2013; Kiyani et al. 2015;
+    Alexandrova et al. 2013):
+      f < f_corr          energy-containing range; f_corr = 1/(2π τ_c), τ_c the
+                          correlation time (Matthaeus and Goldstein 1986)
+      f_corr < f < f_i    inertial range
+      f ≈ f_i             ion transition range (Sahraoui et al. 2010; Kiyani et al. 2015)
+      f_i < f < f_e       sub-ion (kinetic) range (Alexandrova et al. 2009; Sahraoui et al. 2010)
+      f > f_e             sub-electron range (Alexandrova et al. 2009, 2012; Sahraoui et al. 2009, 2013)
+    f_i is the Taylor-shifted frequency of the larger of ρ_i and d_i, where the ion break sits
+    (Chen et al. 2014); f_e that of ρ_e, where the electron break is observed (Alexandrova et al.
+    2012; Sahraoui et al. 2013). Without ion and electron scales
+    no physical name is given: the slope alone does not fix the range.
+    """
     if f_nyquist and lo >= 0.4 * f_nyquist:
         # The on-board anti-alias filters cut the top octave below Nyquist
         return "Instrument roll-off"
-    if position == count - 1 and prev_alpha is not None and alpha > prev_alpha + 1.0 and alpha > -1.6:
+    if position == count - 1 and position > 0 and prev_alpha is not None \
+            and alpha > prev_alpha + 1.0 and alpha > -1.6:
         return "Noise floor"
-    if ion_f and electron_f:
-        if mid > electron_f:
-            return "Sub-electron (dissipation)"
-        if mid > ion_f:
-            return "Sub-ion (kinetic)"
-        return "Injection (energy-containing)" if alpha > -1.3 else "Inertial"
-    if alpha > -1.3:
-        return "Injection (energy-containing)" if position == 0 else "Transition"
-    if alpha > -2.1:
-        return "Inertial"
-    if alpha > -3.4:
-        return "Sub-ion (kinetic)"
-    return "Sub-electron (dissipation)"
+    if not ion_f:
+        if f_corr and hi <= 1.5 * f_corr:
+            return "Energy-containing range"
+        return f"Range {position + 1}"
+
+    edges = [0.0, f_corr or 0.0, ion_f, electron_f or np.inf, np.inf]
+    zones = ["Energy-containing range", "Inertial range", "Sub-ion (kinetic) range", "Sub-electron range"]
+    l0, l1 = np.log10(lo), np.log10(hi)
+    width = max(l1 - l0, 1e-9)
+    share = []
+    for a, b in zip(edges[:-1], edges[1:]):
+        a = np.log10(a) if a > 0 else -np.inf
+        b = np.log10(b) if np.isfinite(b) else np.inf
+        share.append(max(0.0, min(l1, b) - max(l0, a)) / width)
+    best = int(np.argmax(share))
+    if share[best] >= 0.6:
+        return zones[best]
+    # The range straddles a boundary without a clear majority on either side
+    if lo < ion_f < hi and l1 - l0 <= 1.2:
+        return "Ion transition range"
+    if electron_f and lo < electron_f < hi and l1 - l0 <= 1.2:
+        return "Electron transition"
+    top = sorted(range(4), key=lambda i: -share[i])[:2]
+    a, b = sorted(top)
+    return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"

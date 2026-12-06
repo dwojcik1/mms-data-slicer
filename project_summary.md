@@ -1,84 +1,131 @@
-# MMS Turbulence Laboratory - Project Summary
+# MMS Turbulence Lab: Project Summary
 
-## 1. Executive Overview
-The **MMS Turbulence Laboratory** is a specialized Python-based application designed for the high-resolution analysis of space plasma turbulence using data from NASA's **Magnetospheric Multiscale (MMS)** mission. It serves as a bridge between raw telemetry and publication-quality physical insight, focusing on magnetic field fluctuations, spectral properties, and intermittent structures in the Earth's magnetosphere.
+## Purpose
 
-The application is built on **Streamlit** for the frontend, with a backend built on **SciPy**, **NumPy** and **cdflib**. Instrument products follow the PySPEDAS MMS load routines (see `catalog.py`) but are read directly from the CDF files.
+MMS Turbulence Lab is a web application for studying plasma turbulence with data from NASA's Magnetospheric Multiscale (MMS) mission. It reads level 2 data (FSM: level 3) directly from the MMS Science Data Center (SDC) at LASP and turns an interval of interest into the standard set of turbulence diagnostics: event overview, plasma parameters, power and wavelet spectra, probability density functions, structure functions, scale-dependent kurtosis and the partial variance of increments (PVI). Everything runs in the browser, with no local installation or data download needed.
 
----
+- Live app: https://mms-data-slicer.streamlit.app
+- Source: https://github.com/dwojcik1/mms-data-slicer
+- Author: Dariusz Wójcik, https://dwojcik1.github.io
 
-## 2. Technological Infrastructure
+## Workflow
 
-### 2.1 Core Stack
-*   **Frontend**: Streamlit (Reactive web framework).
-*   **Visualization**: Plotly (Interactive GPU-accelerated charts).
-*   **Computation**: NumPy (Vectorized operations), SciPy (Signal processing/Statistics), Pandas (Time-series management).
-*   **Data Retrieval**: MMS Science Data Center file API (LASP), `cdasws` (NASA CDAWeb API) and `cdflib` (CDF file parsing).
+The app is organised as a sequence of pages in the sidebar, grouped by step.
 
-### 2.2 Performance Optimizations
-The application implements a multi-layered optimization strategy to handle high-cadence MMS data (up to 128Hz or more):
+| Group | Page | What it does |
+| --- | --- | --- |
+| Data | Load Data | Choose instrument, data rate, product, spacecraft (one or all four) and time window; see the data availability of the day, the burst segments and a download estimate; build a list of several products for one interval. Also plots orbits and reads uploaded CDF files. |
+| Inspect | Event Overview | The standard MMS event plot: B, E, density, ion and electron velocity, temperature and ion and electron energy spectrograms on a shared time axis. Each panel loads on its own and is kept for the interval. |
+| | Time Series | Every loaded dataset, stacked on one time axis; four-spacecraft data overlaid in the MMS colours. |
+| | Interval Summary | Coverage and gaps, mean field, fluctuation amplitude, variance anisotropy, correlation time, stationarity, statistics of every variable. |
+| Plasma | Plasma Parameters | β, Alfvén speed and Mach number, characteristic frequencies, inertial lengths, gyroradii, their Taylor-shifted frequencies and the spacecraft separation in plasma scales. |
+| Spectra | Power Spectral Density (PSD) | Welch spectrum of a variable or of the trace of a vector, split into power-law ranges and classified against the plasma scales. |
+| | Wavelet Spectrogram | Morlet wavelet power in PSD units with the cone of influence and the plasma frequencies. |
+| Statistics | PDF and Moments | PDFs of values or increments, kernel density estimates, moments with uncertainties, turbulence intensity. |
+| | Structure Functions | S_p(τ) up to order 6, scale-dependent kurtosis, scaling exponents ζ_p, extended self-similarity. |
+| | Partial Variance of Increments (PVI) | PVI at any lag, with the strongest events listed. |
 
-*   **Parallel Data Ingestion**:
-    *   `downloader.py` utilizes `concurrent.futures.ThreadPoolExecutor` to download multiple CDF files simultaneously.
-    *   Implements a thread-safe `requests.Session` with connection pooling and automatic retries (Backoff Factor 0.5) to handle network instability.
-*   **Intelligent Caching**:
-    *   **Disk Cache**: Raw CDF data is cached locally on disk (`.cache/mms_data`) to survive restarts.
-    *   **Memory Cache**: `st.cache_data` is strictly applied to expensive transforms (LMN rotation) and physics computations (PSD, PDF) with a 1-hour TTL.
-    *   **Resource Cache**: Heavy clients (CDAWeb) are cached via `st.cache_resource`.
-*   **Lazy Loading**:
-    *   Heavy scientific libraries (`scipy.signal`, `scipy.stats`, `matplotlib`) are imported only inside the functions that use them, significantly reducing initial startup time.
-*   **Telemetry**:
-    *   A custom `_timed` context manager allows for real-time performance monitoring of critical compute blocks.
+The sidebar is the command centre: it shows the loaded data, steps to the window before or after, reopens recent requests, sets the plot resolution and holds the export tools.
 
-### 2.3 User Experience
-*   **Dark "Deep Space" Theme**: Custom CSS (`styles.py`) overrides default Streamlit styles with a glassmorphic, dark-mode interface suitable for long-term data analysis.
-*   **Session State Persistence**: Critical data objects are persisted in `st.session_state`, ensuring that user interactions (zooming, tab switching) do not trigger expensive data re-loads.
+## Data
 
----
+- **Source.** SDC file API (LASP), with NASA CDAWeb as a second source for survey data. The newest public data date is read from the SDC, so the selectable range is always current.
+- **Instruments.** FGM, SCM, FSM, EDP, EDI, FPI, HPCA, FEEPS, EIS and MEC. Data rates, datatypes and variables follow the PySPEDAS MMS load routines, restricted to what the SDC publishes (`catalog.py`).
+- **Availability.** For the chosen day the app draws the files of every data rate, the burst intervals with the scientist-in-the-loop comments and the survey modes, and lets the user pick a burst interval directly.
+- **Download estimate.** Before loading, the app lists the files needed, their size and how much is already cached, and gives the expected time as a range. The model uses the measured download rate (updated after every download), a per-file overhead and the CDF parsing time; it was calibrated against downloads of 4 to 256 MB.
+- **Caching.** Downloaded CDF files are kept in a local file cache, and parsed datasets in a disk cache (`.cache/mms_data`, 30 days, 5 GB by default). Results of expensive computations are cached in memory per session.
+- **Coordinates.** GSE and GSM as published, and LMN from minimum variance analysis of the loaded interval.
 
-## 3. Core Capabilities & Tasks
+## Methods
 
-### 3.1 Data Management
-*   **Universal Loader**: Fetches **FGM** (Fluxgate Magnetometer) and **FPI** (Fast Plasma Investigation) data.
-*   **Coordinate Systems**:
-    *   **GSE/GSM**: Standard geocentric coordinates.
-    *   **LMN (Boundary Normal)**: Implements **Minimum Variance Analysis (MVA)** via `numpy.linalg.eigh` to dynamically rotate data into the eigenbasis of the magnetic field covariance matrix ($B_L, B_M, B_N$). This is critical for identifying reconnection layers.
+### Spectra
 
-### 3.2 Physics Modules (`physics.py`)
-*   **Spectral Analysis**:
-    *   **PSD**: Computes Power Spectral Density using Welch's method.
-    *   **Power Law Fits**: Automatically fits spectral indices ($\alpha$) to the inertial range to test Kolmogorov (-5/3) vs. Kraichnan (-3/2) turbulence theories.
-*   **Statistical Mechanics**:
-    *   **PDF**: Computes Probability Density Functions using histograms and Kernel Density Estimation (KDE).
-    *   **Moments**: Real-time calculation of Mean, Variance, Skewness, and Kurtosis.
-*   **Intermittency**:
-    *   **PVI (Partial Variance of Increments)**: Detects coherent structures (current sheets) by normalizing magnetic field increments lag $\tau$:
-      $$ PVI(t) = \frac{|\Delta B(t, \tau)|}{\sqrt{\langle |\Delta B(t, \tau)|^2 \rangle}} $$
+- **PSD:** Welch (1967) method with a Hann window and half-overlapping segments. The trace of a vector is the sum of the component spectra.
+- **Spectral ranges:** the spectrum is averaged in 20 log-spaced bins per decade, so every decade weighs the same. It is then split into non-overlapping power-law ranges by dynamic programming; the number of ranges is chosen by the Bayesian information criterion. Ranges can also be set by hand or found from a target index.
+- **Range names** come from where a range sits against the characteristic frequencies, not from its slope:
 
----
+  | Range | Frequencies | Typical magnetic index | References |
+  | --- | --- | --- | --- |
+  | Energy-containing | below 1/(2π τ_c), with τ_c the correlation time | about −1 | Matthaeus and Goldstein 1986 |
+  | Inertial | up to the ion break | −5/3 to −3/2 | |
+  | Sub-ion (kinetic) | ion break to electron break | about −2.8 | Alexandrova et al. 2009; Sahraoui et al. 2010 |
+  | Sub-electron | above the electron break | −3.5 to −4, or exponential | Alexandrova et al. 2012; Sahraoui et al. 2013 |
 
-## 4. Plans for Extension (Roadmap)
+  - The ion break is placed at the Taylor-shifted frequency of the larger of ρ_i and d_i (Chen et al. 2014); the electron break at that of ρ_e, where it is observed (Alexandrova et al. 2012; Sahraoui et al. 2013).
+  - A range with no clear majority on either side of a break is a transition range (Kiyani et al. 2015).
+  - A range starting above 0.4 of the Nyquist frequency is instrument roll-off.
+  - Without plasma parameters the ranges are only numbered.
+- **Wavelets:** Morlet wavelet (ω0 = 6) after Torrence and Compo (1998), scaled to PSD units as 2Δt|W|², computed on a uniform grid with data gaps blanked.
 
-Based on the current architecture and the scientific goals of the mission, the following extensions are planned:
+### Statistics
 
-### 4.1 Analysis in Scale (Fluctuations) (Priority)
-To deeply understand the multifractal nature of plasma turbulence, the app will be extended to analyze fluctuations across multiple temporal scales ($\tau$).
+- **Moments:** mean, spread, skewness and flatness with uncertainties from the number of independent samples N = T/τ_c, where τ_c is the time for the autocorrelation to fall to 1/e.
+- **Turbulence intensity:** Ti = 100 σ/|⟨x⟩| in percent (Fuchs et al. 2022, Phys. Fluids 34, 101801). For a vector field σ is the total fluctuation √(Σσ_i²) and ⟨x⟩ the mean field.
+- **Kernel density estimates:** six kernels, evaluated by binned FFT convolution, with the Silverman bandwidth times a user factor.
+- **Structure functions:**
+  - S_p(τ) = ⟨|δx(τ)|^p⟩ for p = 1 to 6.
+  - Scale-dependent kurtosis K(τ) = ⟨δx⁴⟩/⟨δx²⟩².
+  - Scaling exponents with extended self-similarity (Benzi et al. 1993), compared with the K41 and She–Lévêque predictions.
+- **PVI:** |ΔB(t, τ)| / √⟨|ΔB|²⟩ (Greco et al. 2008, 2018), averaged over the whole interval or over a moving window. Each value is placed at the centre of its increment.
+- **Gaps:** all increments are computed on a uniform time grid with gaps as NaN, so an increment never spans a data gap.
 
-*   **Structure Functions**:
-    *   Implementation of higher-order structure functions: $S_q(\tau) = \langle |B(t+\tau) - B(t)|^q \rangle$.
-    *   Calculation of scaling exponents $\zeta(q)$ to quantify multifractality and test Intermittent Turbulence Models (e.g., Log-Poisson).
-*   **Scale-Dependent Flatness**:
-    *   Plotting Kurtosis (Flatness) vs. Scale $\tau$.
-    *   **Scientific Goal**: To observe the transition from Gaussian statistics at large scales (MHD) to non-Gaussian, intermittent statistics at kinetic scales.
-*   **PDF Rescaling**:
-    *   Collapsing PDFs of fluctuations $\delta B_\tau$ from different scales onto a single master curve to test self-similarity (or violation thereof).
+### Plasma parameters
 
-### 4.2 Orbit & Field Modeling
-*   **Trajectory Visualization**: 3D interactive plots of the MMS tetrahedral formation to visualize spacecraft separation and orientation relative to the magnetopause.
-*   **Tsyganenko Models**:
-    *   Integration of `geopack`/`pyts` to compute external magnetic field models (T96, T01).
-    *   **Residual Analysis**: Subtracting model fields from observed data ($\Delta B = B_{obs} - B_{model}$) to isolate local perturbations caused by reconnection currents.
+- **Inputs:** FGM field and FPI ion and electron moments, as medians over the interval.
+- **Outputs:**
+  - plasma β
+  - Alfvén speed and Alfvén Mach number
+  - ion and electron gyrofrequencies, lower hybrid frequency and plasma frequencies
+  - inertial lengths and gyroradii
+  - the Taylor-shifted frequency f = V/(2π ℓ) of every length
+- **Taylor's hypothesis:** the app warns when V/V_A < 2, where Taylor's hypothesis is unreliable.
+- **Separation:** spacecraft separations come from MEC positions, with the quality factor, elongation and planarity of the tetrahedron.
 
-### 4.3 Machine Learning Integration
-*   **Event Classification**: Integrating `scikit-learn` or `pytorch` models to classify plasma regions (Magnetosphere, Magnetosheath, Solar Wind) based on ($T_e, T_i, N_e, |B|$).
-*   **Automated Catalyst**: A "Find Event" button that scans loaded data for high-PVI structures or specific spectral signatures.
+## Code
+
+| File | Role |
+| --- | --- |
+| `main.py` | Streamlit app: navigation, data form, sidebar, analysis pages, export |
+| `catalog.py` | Instruments, data rates, datatypes, variables and units |
+| `downloader.py` | SDC and CDAWeb access, CDF reading, file and dataset caches, availability, download estimate |
+| `physics.py` | Spectra, range fitting and classification, wavelets, statistics, structure functions, PVI, plasma parameters, formation geometry |
+| `plots.py` | Plotly figures, spectrograms, automatic legend placement, orbit plots |
+| `styles.py` | Theme |
+| `mission_svg.py` | Diagrams in the Mission Info dialog |
+
+### Stack
+
+- Python 3.11 or newer (NumPy 2.3 and SciPy 1.17 need it); 3.13 is used on Streamlit Cloud.
+- Streamlit 1.68.
+- NumPy, SciPy and pandas for computation.
+- Plotly for figures.
+- cdflib for reading CDF files.
+- requests for HTTP access.
+
+### Performance
+
+- **Downloads:** run in parallel threads over a pooled HTTP session with retries.
+- **Imports:** heavy libraries are imported only where they are used.
+- **Plotting:** time series are reduced for display with a min/max envelope, so spikes survive, while all analysis uses the full data. The Plot Resolution setting in the sidebar controls how many points are drawn.
+
+## Deployment
+
+The app runs on Streamlit Community Cloud from the `main` branch. A push to `main` redeploys it. Dependencies are pinned in `requirements.txt`, and the theme and toolbar settings are in `.streamlit/config.toml`.
+
+## References
+
+- Alexandrova, O., et al. (2009). Universality of solar-wind turbulent spectrum from MHD to electron scales. Phys. Rev. Lett. 103, 165003.
+- Alexandrova, O., et al. (2012). Solar wind turbulent spectrum at plasma kinetic scales. ApJ 760, 121.
+- Benzi, R., et al. (1993). Extended self-similarity in turbulent flows. Phys. Rev. E 48, R29.
+- Burch, J. L., et al. (2016). Magnetospheric Multiscale overview and science objectives. Space Sci. Rev. 199, 5.
+- Chen, C. H. K., et al. (2014). Ion-scale spectral break of solar wind turbulence at high and low beta. Geophys. Res. Lett. 41, 8081.
+- Fuchs, A., et al. (2022). An open source package to perform basic and advanced statistical analysis of turbulence data and other complex systems. Phys. Fluids 34, 101801.
+- Greco, A., et al. (2008). Intermittent MHD structures and classical discontinuities. Geophys. Res. Lett. 35, L19111.
+- Greco, A., et al. (2018). Partial variance of increments method in solar wind observations and plasma simulations. Space Sci. Rev. 214, 1.
+- Kiyani, K. H., et al. (2015). Dissipation and heating in solar wind turbulence: from the macro to the micro and back again. Phil. Trans. R. Soc. A 373, 20140155.
+- Matthaeus, W. H., and Goldstein, M. L. (1986). Low-frequency 1/f noise in the interplanetary magnetic field. Phys. Rev. Lett. 57, 495.
+- Sahraoui, F., et al. (2009). Evidence of a cascade and dissipation of solar-wind turbulence at the electron gyroscale. Phys. Rev. Lett. 102, 231102.
+- Sahraoui, F., et al. (2010). Three dimensional anisotropic k spectra of turbulence at subproton scales in the solar wind. Phys. Rev. Lett. 105, 131101.
+- Sahraoui, F., et al. (2013). Scaling of the electron dissipation range of solar wind turbulence. ApJ 777, 15.
+- Torrence, C., and Compo, G. P. (1998). A practical guide to wavelet analysis. Bull. Amer. Meteor. Soc. 79, 61.
+- Welch, P. (1967). The use of fast Fourier transform for the estimation of power spectra. IEEE Trans. Audio Electroacoust. 15, 70.

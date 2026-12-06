@@ -309,7 +309,8 @@ def _go(page: str):
 APP_LEDE = (
     "Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four "
     "spacecraft and study them in one place: event overviews, plasma parameters, power and wavelet "
-    "spectra with automatic spectral-range fits, PDFs, structure functions, scale-dependent kurtosis and PVI. "
+    "spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, "
+    "scale-dependent kurtosis and PVI. "
     "Data come straight from the MMS Science Data Center."
 )
 
@@ -354,7 +355,7 @@ def render_data_loader():
     if st.session_state.get('data_loaded') and req:
         products, sc, when = _request_summary(req)
         c1, c2 = st.columns([4, 1], vertical_alignment="center")
-        c1.markdown(f"<div class='loaded-banner'><span>Loaded</span> {products} · {sc} · {when}</div>",
+        c1.markdown(f"<div class='loaded-banner'><span>Loaded</span> {products}, {sc}, {when}</div>",
                     unsafe_allow_html=True)
         if c2.button("Back to Analysis", width="stretch"):
             _go('ts')
@@ -397,7 +398,7 @@ def _spec_label(spec: dict) -> str:
         parts.append(SPECIES_LABELS.get(spec['species'], spec['species']))
     if spec['coord'] and len(coords_for(inst, spec['quantity'])) > 1:
         parts.append(spec['coord'].upper())
-    return " · ".join(parts)
+    return ", ".join(parts)
 
 
 def _add_spec(spec: dict):
@@ -458,7 +459,7 @@ def _run_load(specs: list, probe_choice: str, trange: list) -> list:
                     if len(specs) > 1 and df.attrs.get('kind') != 'spectrogram':
                         key = f"{k} {df.attrs.get('label', '')}".strip()
                     if len(probes) > 1:
-                        key = f"{key} · MMS{p}"
+                        key = f"{key} (MMS{p})"
                     while key in datasets:
                         key += "'"
                     datasets[key] = df
@@ -542,6 +543,19 @@ def _estimate(specs_json: str, probe_choice: str, start: str, end: str):
 
 def _fmt_bytes(n: float) -> str:
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{n / 1e3:.0f} kB"
+
+
+def _fmt_eta(s: float) -> str:
+    """Expected time as a range: downloads from the SDC vary by about ±30 % from hour to hour."""
+    lo, hi = 0.8 * s, 1.4 * s
+    if hi < 20:
+        return "under 20 s"
+    a, b = _fmt_seconds(lo), _fmt_seconds(hi)
+    if a == b:
+        return f"about {a}"
+    if a.split()[-1] == b.split()[-1]:
+        a = a.rsplit(" ", 1)[0]
+    return f"{a} to {b}"
 
 
 def _fmt_seconds(s: float) -> str:
@@ -768,8 +782,8 @@ def render_nasa_download_form():
                                      descriptor or "") if p)
     latest = _latest_public_date(ref_probe, sdc_id, rate, level, descriptor)
     st.caption(
-        f"Files `{file_stem}` · level {level.upper()} (the public science level)"
-        + (f" · newest public file {latest}" if latest else "")
+        f"Files `{file_stem}`, level {level.upper()} (the public science level)"
+        + (f", newest public file {latest}" if latest else "")
     )
 
     spec = dict(inst=inst_key, rate=rate, datatype=datatype or '', quantity=quantity,
@@ -817,11 +831,11 @@ def render_nasa_download_form():
                 notes.append(f"{size}, all in the local cache")
             elif est['seconds'] > 40:
                 long_load = (f"Long first load: {size}, of which {_fmt_bytes(est['missing'])} must be downloaded. "
-                             f"Expect about {_fmt_seconds(est['seconds'])}. Repeat loads read the local cache "
+                             f"Expect {_fmt_eta(est['seconds'])}. Repeat loads read the local cache "
                              "and take seconds. A shorter window, survey rate or one spacecraft is faster.")
             else:
-                notes.append(f"{size} to download, about {_fmt_seconds(est['seconds'])}")
-        st.caption(" · ".join(notes))
+                notes.append(f"{size} to download, {_fmt_eta(est['seconds'])}")
+        st.caption(", ".join(notes))
         if long_load:
             st.warning(long_load)
     _render_availability(start, end, ref_probe, inst_key, rate, datatype or 'dis-moms')
@@ -991,7 +1005,7 @@ def render_sidebar() -> int:
                 st.markdown(f"<div class='sb-card'><b>{req['file']}</b></div>", unsafe_allow_html=True)
             else:
                 products, sc, when = _request_summary(req)
-                st.markdown(f"<div class='sb-card'><b>{products}</b><br>{sc} · "
+                st.markdown(f"<div class='sb-card'><b>{products}</b><br>{sc}, "
                             f"{_duration_text(*[pd.Timestamp(t) for t in req['trange']])}"
                             f"<br><span class='mono'>{when}</span></div>", unsafe_allow_html=True)
                 c1, c2 = st.columns(2)
@@ -1013,7 +1027,7 @@ def render_sidebar() -> int:
             with c2.popover("Recent", width="stretch", disabled=not history):
                 for i, h in enumerate(history):
                     products, sc, when = _request_summary(h)
-                    if st.button(f"{products} · {sc} · {when}", key=f"hist_{i}", type="tertiary"):
+                    if st.button(f"{products}, {sc}, {when}", key=f"hist_{i}", type="tertiary"):
                         with st.spinner("Loading"):
                             _restore_request(h)
                         st.rerun()
@@ -1080,11 +1094,11 @@ def _render_spectrogram(key, df, info):
     dt = np.median(np.diff(df.index.values[:10_000]).astype('int64')) / 1e9 if len(df) > 1 else float('nan')
     note = ""
     if key.startswith(('FEEPS', 'EIS')):
-        note = (" · omnidirectional: median over the working telescopes, robust to a bad eye" +
+        note = (", omnidirectional: median over the working telescopes, robust to a bad eye" +
                 ("; highest (integral) channel removed; no flat-field correction" if key.startswith('FEEPS') else ""))
     elif key.startswith('HPCA'):
-        note = " · mean over the 16 polar anodes"
-    st.caption(f"{len(df):,} spectra × {df.shape[1]} energy channels · cadence ≈ {dt:.3g} s · "
+        note = ", mean over the 16 polar anodes"
+    st.caption(f"{len(df):,} spectra × {df.shape[1]} energy channels, cadence ≈ {dt:.3g} s, "
                f"colour is log₁₀ {df.attrs.get('label', 'flux')} [{unit}]{note}")
     st.caption("The PSD page treats each energy channel as a variable")
 
@@ -1165,8 +1179,8 @@ def _render_stacked(datasets: dict, info: dict, subsample_pts: int):
                else _line_panel(k, df, budget)) for k, df in datasets.items()]
     fig = plot_stack(panels, title=_stack_title(datasets, info))
     st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
-    st.caption("All panels share the time axis: zoom one and the others follow · "
-               "click a legend item to show or hide it · double-click to reset")
+    st.caption("All panels share the time axis: zoom one and the others follow. "
+               "Click a legend item to show or hide it; double-click to reset")
 
 
 def _render_probe_overlay(datasets: dict, info: dict, subsample_pts: int):
@@ -1174,7 +1188,7 @@ def _render_probe_overlay(datasets: dict, info: dict, subsample_pts: int):
     from plots import plot_stack, PLOTLY_CONFIG, PROBE_COLORS
     groups = {}
     for k, df in datasets.items():
-        base = k.split(' · MMS')[0]
+        base = k.split(' (MMS')[0]
         groups.setdefault(base, []).append((_probe_of(df, info), k, df))
     budget = max(2000, subsample_pts // max(1, len(datasets)))
     panels = []
@@ -1197,7 +1211,7 @@ def _render_probe_overlay(datasets: dict, info: dict, subsample_pts: int):
                                      + (f"<br>[{unit}]" if unit else "")})
     fig = plot_stack(panels, title=_stack_title(datasets, info))
     st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
-    st.caption("MMS1 black, MMS2 red, MMS3 green, MMS4 blue · panels share the time axis · "
+    st.caption("MMS1 black, MMS2 red, MMS3 green, MMS4 blue. Panels share the time axis; "
                "click a spacecraft in the legend to hide it on every panel")
     _render_formation(info)
 
@@ -1266,7 +1280,7 @@ def _dataset_line(key, df, info) -> str:
     dt = np.median(np.diff(df.index.values[:20_000]).astype('int64')) / 1e9 if len(df) > 1 else float('nan')
     fs = 1 / dt if dt > 0 else float('nan')
     cadence = f"{fs:.4g} samples/s" if fs >= 1 else f"one sample every {dt:.3g} s"
-    return f"MMS{probe} {instr} {rate_txt}, level {level} · {cadence} · {len(df):,} samples"
+    return f"MMS{probe} {instr} {rate_txt}, level {level}, {cadence}, {len(df):,} samples"
 
 
 def _valid(datasets: dict) -> dict:
@@ -1325,8 +1339,8 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
         fig = plot_time_series(plot_df, meta, title=title)
         fig = auto_legend(fig, width=1100)
         st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
-        st.caption(f"{_dataset_line(key, df, info)}" + (f" · {coord}" if coord else "")
-                   + f" · {len(plot_df):,} points drawn (Plot Resolution in the sidebar)")
+        st.caption(f"{_dataset_line(key, df, info)}" + (f", {coord}" if coord else "")
+                   + f", {len(plot_df):,} points drawn (Plot Resolution in the sidebar)")
 
 
 # ============================================================================
@@ -1427,7 +1441,7 @@ def render_plasma_page(datasets: dict, info: dict, subsample_pts: int):
     with c2:
         _table(*groups[1])
         _table(*groups[3])
-    st.caption(f"MMS{probe} · {inp['source']}, medians over the interval. Proton-electron plasma. "
+    st.caption(f"MMS{probe}, {inp['source']}, medians over the interval. Proton-electron plasma. "
                "T = (T∥ + 2T⊥)/3, v_th = √(2kT/m), ρ = v_th/Ω_c, d = c/ω_p. The Taylor-shifted frequency "
                "f = |V_i| / 2πL puts a length L on the spacecraft-frame frequency axis; it holds when "
                "|V_i| ≫ V_A and fails in slow flows. Mark these frequencies on the PSD and wavelet pages.")
@@ -1492,7 +1506,7 @@ def _parse_freqs(text: str):
 
 def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     import pandas as pd
-    from physics import spectral_breaks, fit_range, name_range, find_target_alpha_range
+    from physics import spectral_breaks, fit_range, name_range, find_target_alpha_range, RANGE_TYPICAL
     from plots import psd_ranges_plot, PSD_CONFIG
     st.markdown("### Power Spectral Density (PSD)")
     valid = _valid(datasets)
@@ -1524,8 +1538,13 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     ion_f = electron_f = None
     if plasma:
         prm = plasma[1]
+        # The ion break sits at the larger of ρ_i and d_i (Chen et al. 2014), so at the lower frequency
         ion_f = min(prm['Taylor frequency of ρ_i'][0], prm['Taylor frequency of d_i'][0])
-        electron_f = min(prm['Taylor frequency of d_e'][0], prm['Taylor frequency of ρ_e'][0])
+        # The electron break is observed at ρ_e (Alexandrova et al. 2012; Sahraoui et al. 2013)
+        electron_f = prm['Taylor frequency of ρ_e'][0]
+        if not (electron_f and np.isfinite(electron_f)):
+            electron_f = prm['Taylor frequency of d_e'][0]
+    f_corr = _corr_freq(df, col)
 
     c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
     mode = c1.segmented_control("Spectral Ranges", ["Automatic", "Manual", "Target Index", "None"],
@@ -1579,13 +1598,15 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
             continue
         fits.append(dict(lo=lo, hi=hi, alpha=a, err=err, amp=amp))
     for i, fit in enumerate(fits):
-        fit['name'] = name_range(fit['alpha'], fit['lo'], fit['hi'], i, len(fits), ion_f, electron_f,
-                                 fits[i - 1]['alpha'] if i else None,
+        fit['name'] = name_range(fit['alpha'], fit['lo'], fit['hi'], i, len(fits), f_corr, ion_f,
+                                 electron_f, fits[i - 1]['alpha'] if i else None,
                                  psd.sampling_frequency / 2) if mode != "Target Index" else "Fit"
 
     scales = []
     if mark and plasma:
         scales = [(lbl, plasma[1][name][0]) for name, lbl in _SCALE_MARKS]
+    if mark and f_corr and f_corr > f_lo_data:
+        scales = [('1/2πτ<sub>c</sub>', f_corr)] + scales
         mach = plasma[1]['Alfvén Mach number V/V_A'][0]
         if mach < 2:
             st.caption(f"V/V_A = {mach:.2g}: Taylor's hypothesis is unreliable, so the ρ and d markers "
@@ -1606,7 +1627,8 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         for i, fit in enumerate(fits):
             rows.append({'Range': fit['name'], 'From [Hz]': f"{fit['lo']:.3g}", 'To [Hz]': f"{fit['hi']:.3g}",
                          'Width [decades]': f"{np.log10(fit['hi'] / fit['lo']):.2f}",
-                         'Spectral Index α': f"{fit['alpha']:.2f} ± {fit['err']:.2f}"})
+                         'Spectral Index α': f"{fit['alpha']:.2f} ± {fit['err']:.2f}",
+                         'Typical α': RANGE_TYPICAL.get(fit['name'], '')})
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         if len(fits) > 1:
             breaks = [fit['lo'] for fit in fits[1:]]
@@ -1623,21 +1645,51 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
                 txt = "; ".join(near)
             st.caption(f"Spectral breaks: {txt}")
         st.caption("Ranges are fitted on the spectrum averaged in 20 log-spaced bins per decade, so every "
-                   "decade weighs the same; ± is the standard error of the slope. Names follow the slope and, "
-                   "when plasma parameters are computed, the position against the Taylor-shifted ion "
-                   "(ρ_i, d_i) and electron (d_e, ρ_e) scales. A range starting above 0.4 × Nyquist is "
-                   "marked as instrument roll-off: the anti-alias filters cut the top of the band.")
-
+                   "decade weighs the same; ± is the standard error of the slope.")
+        if mode != "Target Index":
+            st.caption(_RANGE_RULES + ("" if ion_f else
+                       " Compute the plasma parameters to name the ranges: without the ion and electron "
+                       "scales they are only numbered."))
     n = int(np.isfinite(df[comps[0] if col == "Trace" else col].values).sum())
     n_seg = max(1, int((n - psd.nperseg) / (psd.nperseg / 2)) + 1) if n > psd.nperseg else 1
     st.markdown(
-        f"<div class='psd-details'><b>Spectrum details</b> · {_dataset_line(key, df, info)}"
-        f"{f' · {coord}' if coord else ''}<br>"
+        f"<div class='psd-details'><b>Spectrum details.</b> {_dataset_line(key, df, info)}"
+        f"{f', {coord}' if coord else ''}<br>"
         f"Welch (1967) method: Hann window, {psd.nperseg:,}-sample segments overlapping by half, "
-        f"about {n_seg:,} segments averaged · sampling {psd.sampling_frequency:.4g} Hz · "
-        f"resolution Δf = {psd.sampling_frequency / psd.nperseg:.3g} Hz · "
+        f"about {n_seg:,} segments averaged, sampling {psd.sampling_frequency:.4g} Hz, "
+        f"resolution Δf = {psd.sampling_frequency / psd.nperseg:.3g} Hz, "
         f"{f_lo_data:.3g} to {f_hi_data:.3g} Hz</div>",
         unsafe_allow_html=True)
+
+
+_RANGE_RULES = (
+    "Ranges are named from where they sit, not from their slope: energy-containing below "
+    "1/2πτ_c (τ_c, the correlation time), inertial up to the ion break at the Taylor-shifted "
+    "frequency of the larger of ρ_i and d_i (Chen et al. 2014), sub-ion up to the electron break at "
+    "the Taylor-shifted frequency of ρ_e, sub-electron above (Alexandrova et al. 2009, 2012; Sahraoui et al. "
+    "2010, 2013; Kiyani et al. 2015). "
+    "A range with no clear majority on one side of a break is a transition. A range starting above "
+    "0.4 of the Nyquist frequency is instrument roll-off. Typical α are for the magnetic field.")
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=16)
+def _corr_freq_cached(values: np.ndarray, dt: float):
+    from physics import correlation_time
+    tau = correlation_time(values, dt)
+    return 1.0 / (2 * np.pi * tau) if np.isfinite(tau) and tau > 0 else None
+
+
+def _corr_freq(df, col):
+    """1/(2π τ_c) of the variable (all components for the trace), or None."""
+    cols = _components(df) if col == "Trace" else [col]
+    x = df[cols].to_numpy(dtype=np.float64)
+    if len(x) > 400_000:  # the 1/e crossing does not need full cadence
+        step = len(x) // 200_000
+        x = x[::step]
+    else:
+        step = 1
+    dt = float(np.median(np.diff(df.index.values[::step]).astype('timedelta64[ns]').astype(np.int64))) / 1e9
+    return _corr_freq_cached(x, dt) if dt > 0 else None
 
 
 # ============================================================================
@@ -1778,14 +1830,43 @@ def _ext_stats(values: np.ndarray, dt: float):
     return extended_statistics(values, dt)
 
 
-def _stats_html(s: dict, unit: str) -> str:
+def _turbulence_intensity(df, col, s: dict) -> list:
+    """Rows for the turbulence intensity Ti = 100 σ/|⟨x⟩| (Fuchs et al. 2022, Eq. 2), in percent.
+
+    For a vector field the meaningful form uses the total fluctuation and the mean field:
+    Ti = 100 √(Σ σ_i²) / |⟨B⟩|. A single component often averages to near zero, where Ti
+    loses its meaning, so it is then marked instead of printed as a huge number.
+    """
+    rows = []
+    mean, std = s['mean'], s['std']
+    if mean and abs(mean) > 0.2 * std:
+        rows.append((f"Turbulence intensity Ti of {col}", f"{100 * std / abs(mean):.3g} %"))
+    else:
+        rows.append((f"Turbulence intensity Ti of {col}", "undefined: mean close to zero"))
+    comps = _components(df)
+    if df.attrs.get('kind') == 'vector' and len(comps) >= 3:
+        v = df[comps[:3]].to_numpy(dtype=np.float64)
+        v = v[np.all(np.isfinite(v), axis=1)]
+        if len(v) > 3:
+            b0 = float(np.linalg.norm(v.mean(axis=0)))
+            db = float(np.sqrt(np.sum(v.var(axis=0, ddof=1))))
+            sym = comps[0][:-1] or 'X'
+            rows.append((f"Ti of the vector {sym} (all components)",
+                         f"{100 * db / b0:.3g} %" if b0 > 0.2 * db else "undefined: mean field close to zero"))
+    return rows
+
+
+def _stats_html(s: dict, unit: str, extra: list | None = None) -> str:
     u = f" {unit}" if unit else ""
     g = lambda v: f"{v:.4g}"
     groups = [
         ("Location", [("Mean", g(s['mean']) + u), ("Median", g(s['median']) + u)]),
         ("Spread", [("Standard deviation σ", g(s['std']) + u), ("RMS", g(s['rms']) + u),
-                    ("Interquartile range", g(s['iqr']) + u), ("Robust σ (1.4826 MAD)", g(s['mad']) + u),
-                    ("Fluctuation ratio σ/|mean|", g(s['cv']))]),
+                    ("Interquartile range", g(s['iqr']) + u), ("Robust σ (1.4826 MAD)", g(s['mad']) + u)]),
+    ]
+    if extra:
+        groups.append(("Turbulence Intensity", extra))
+    groups += [
         ("Shape", [("Skewness", f"{s['skewness']:.3f} ± {s['skew_err']:.2f}"),
                    ("Flatness (kurtosis)", f"{s['flatness']:.3f} ± {s['flat_err']:.2f}"),
                    ("Excess kurtosis", f"{s['flatness'] - 3:.3f}")]),
@@ -1806,6 +1887,8 @@ def _stats_html(s: dict, unit: str) -> str:
 _STATS_NOTE = ("Gaussian: skewness 0, flatness 3. Uncertainties of skewness and flatness are √(6/N) and √(24/N) "
                "with N = T/τ_c, the number of independent samples, not the raw sample count: neighbouring "
                "samples are correlated. τ_c is where the autocorrelation falls to 1/e.")
+_TI_NOTE = (" Turbulence intensity Ti = 100 σ/|⟨x⟩| in percent (Fuchs et al. 2022, Phys. Fluids 34, 101801), "
+            "the fluctuation level against the mean; for the vector field σ is the total over the components.")
 
 
 def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
@@ -1892,8 +1975,9 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
             st.markdown("##### Statistical Summary")
             try:
                 s = _ext_stats(np.ascontiguousarray(x), dt)
-                st.markdown(_stats_html(s, unit), unsafe_allow_html=True)
-                st.caption(_STATS_NOTE)
+                extra = _turbulence_intensity(df, col, s) if quantity == "Values" else None
+                st.markdown(_stats_html(s, unit, extra), unsafe_allow_html=True)
+                st.caption(_STATS_NOTE + (_TI_NOTE if extra else ""))
             except Exception as e:
                 st.error(f"Statistics: {e}")
 
@@ -2027,7 +2111,7 @@ For a vector field $\mathbf{B}$ sampled at times $t$, with lag $\tau$ (Greco et 
 
 $$\mathrm{PVI}(t,\tau) = \frac{|\Delta\mathbf{B}(t,\tau)|}{\sqrt{\langle|\Delta\mathbf{B}(t,\tau)|^2\rangle}}, \qquad \Delta\mathbf{B}(t,\tau) = \mathbf{B}(t+\tau) - \mathbf{B}(t)$$
 
-$\langle\cdot\rangle$ averages over the whole interval or over a moving window that spans many correlation times.
+The angle brackets average over the whole interval or over a moving window that spans many correlation times.
 PVI > 3 marks non-Gaussian structures, PVI > 6 is typical of current sheets and reconnection sites (Servidio et al. 2011),
 and PVI > 8 of the most intense ones. Each value is placed at the centre of its increment, $t + \tau/2$.
 """)
@@ -2086,7 +2170,7 @@ and PVI > 8 of the most intense ones. Each value is placed at the centre of its 
                    "only about 0.0006 % of samples")
     m4.metric("Increment Flatness K(τ)", f"{flat:.2f}",
               help="⟨ΔB_i⁴⟩/⟨ΔB_i²⟩², averaged over components. Gaussian: 3")
-    st.caption(f"τ = {lag} samples = {lag * dt:.4g} s · RMS increment {rms:.3g} {unit} · "
+    st.caption(f"τ = {lag} samples = {lag * dt:.4g} s, RMS increment {rms:.3g} {unit}, "
                f"{_dataset_line(key, df, info)}")
     if events:
         st.markdown("#### Strongest Events")
@@ -2320,7 +2404,7 @@ def render_overview(datasets: dict, info: dict, subsample_pts: int):
                             next(iter(next(iter(data.values())).values())).index)
     fig = plot_stack(out, title=title)
     st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
-    st.caption(f"MMS{probe} · FGM {'burst' if burst else 'survey'} and FPI {'burst' if burst else 'fast survey'} "
+    st.caption(f"MMS{probe}, FGM {'burst' if burst else 'survey'} and FPI {'burst' if burst else 'fast survey'} "
                "moments and omnidirectional energy spectra (differential energy flux, keV/(cm² s sr keV)), "
                "GSE. Panels share the time axis. These products are loaded for the overview only; "
                "load them from the data form to analyse them.")

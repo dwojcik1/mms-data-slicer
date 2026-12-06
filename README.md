@@ -1,6 +1,6 @@
 # MMS Turbulence Lab
 
-Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, plasma parameters, power and wavelet spectra with automatic spectral-range fits, PDFs, structure functions, scale-dependent kurtosis and PVI.
+Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis and PVI.
 
 Live app: https://mms-data-slicer.streamlit.app
 
@@ -12,7 +12,7 @@ Live app: https://mms-data-slicer.streamlit.app
 - **Instruments:** FGM, SCM, FSM, EDP, EDI, FPI, HPCA, FEEPS, EIS and MEC, on one or all four spacecraft. Data rates, datatypes and variables follow the PySPEDAS MMS load routines, restricted to what the SDC publishes (see `catalog.py`).
 - **Several products at once:** build a load list (for example FGM, FPI ions and FEEPS) for one interval.
 - **Data availability:** a day timeline of the chosen instrument's files at every data rate, the burst intervals with the scientist-in-the-loop comments, and the survey modes. Pick a burst interval to load it.
-- **Download estimate:** the size of the files a request needs and how much is already cached, with a warning before long first loads (FEEPS survey files are 90 to 250 MB per day).
+- **Download estimate:** the size of the files a request needs, how much is already cached and the expected time as a range, from the measured download rate, with a warning before long first loads (FEEPS survey files are 90 to 250 MB per day).
 - **Stepping and history:** load the window just before or after the current one, or go back to a recent request, from the sidebar.
 
 **Inspect**
@@ -28,12 +28,12 @@ Live app: https://mms-data-slicer.streamlit.app
 
 **Spectra**
 
-- **Power spectral density** (Welch) of any variable or of the trace of a vector, split into non-overlapping power-law ranges found automatically (piecewise fit, number of ranges by the Bayesian information criterion), set by hand, or found from a target index. Ranges are named (injection, inertial, sub-ion, sub-electron) from their slopes and the Taylor-shifted plasma scales, which can be marked on the spectrum.
+- **Power spectral density** (Welch) of any variable or of the trace of a vector, split into non-overlapping power-law ranges found automatically (piecewise fit, number of ranges by the Bayesian information criterion), set by hand, or found from a target index. Ranges are named (energy-containing, inertial, ion transition, sub-ion, sub-electron) from where they sit against the correlation frequency and the Taylor-shifted ion and electron scales, which can be marked on the spectrum; the slope only confirms the name.
 - **Wavelet spectrogram** (Morlet) of B, E or V, scaled to PSD units, with the cone of influence and the ion gyro, lower hybrid and electron gyro frequencies.
 
 **Statistics**
 
-- **PDFs** of values or increments with histograms, kernel density estimates (six kernels, adjustable bandwidth) and a Gaussian reference; moments with uncertainties from the number of independent samples, percentiles, robust spread and correlation time.
+- **PDFs** of values or increments with histograms, kernel density estimates (six kernels, adjustable bandwidth) and a Gaussian reference; moments with uncertainties from the number of independent samples, percentiles, robust spread, correlation time and the turbulence intensity of Fuchs et al. (2022).
 - **Structure functions** S_p(τ) up to order 6, **scale-dependent kurtosis** and scaling exponents ζ_p, with extended self-similarity and the K41 and She–Lévêque predictions.
 - **Partial variance of increments (PVI)** at any lag, averaged over the interval or a moving window, with the strongest events listed.
 

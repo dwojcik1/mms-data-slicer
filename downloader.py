@@ -437,12 +437,16 @@ def _sdc_fetch(file_name: str, size: int) -> Path:
 
 
 # Measured SDC download speed (bytes/s), used for load-time estimates
-_throughput = {'bps': 4e6}
+# Measured SDC download rate (bytes/s). The default is what single files reach from LASP in
+# practice (2.5 to 2.6 MB/s measured for 90 to 250 MB files); it adapts to each new download.
+_throughput = {'bps': 2.5e6}
+_FILE_OVERHEAD_S = 1.5   # query and connection set-up per file
+_PARSE_BPS = 4e7         # reading CDF variables into arrays
 
 
 def _note_throughput(nbytes: int, seconds: float):
     if nbytes > 2_000_000 and seconds > 0.2:
-        _throughput['bps'] = 0.7 * _throughput['bps'] + 0.3 * (nbytes / seconds)
+        _throughput['bps'] = 0.5 * _throughput['bps'] + 0.5 * (nbytes / seconds)
 
 
 def download_estimate(sdc_specs: List[dict], start_time: datetime, end_time: datetime) -> Dict[str, float]:
@@ -452,10 +456,13 @@ def download_estimate(sdc_specs: List[dict], start_time: datetime, end_time: dat
         spec = {k: (v.lower() if isinstance(v, str) else v) for k, v in spec.items()}
         for name, size in _sdc_list_files(start_time=start_time, end_time=end_time, **spec):
             files[name] = size
-    missing = sum(size for name, size in files.items()
-                  if not ((SDC_FILE_DIR / name).exists() and (SDC_FILE_DIR / name).stat().st_size == size))
-    # Parallel downloads run a little faster than one stream; parsing adds ~1 s per 100 MB
-    seconds = missing / (_throughput['bps'] * min(MAX_DOWNLOAD_WORKERS, 2)) + sum(files.values()) / 1e8
+    todo = [size for name, size in files.items()
+            if not ((SDC_FILE_DIR / name).exists() and (SDC_FILE_DIR / name).stat().st_size == size)]
+    missing = sum(todo)
+    # Parallel streams share the link, so several files gain little over one
+    parallel = max(1, min(len(todo), MAX_DOWNLOAD_WORKERS)) ** 0.3
+    seconds = (len(todo) * _FILE_OVERHEAD_S / parallel + missing / (_throughput['bps'] * parallel)
+               + sum(files.values()) / _PARSE_BPS + (2.0 if todo else 0.0))
     return {'files': len(files), 'total': sum(files.values()), 'missing': missing, 'seconds': seconds}
 
 
@@ -652,7 +659,6 @@ def load_fgm_cdasws(
             # Sort eigenvalues and vectors
             # np.linalg.eigh returns them in ascending order (min, inter, max)
             idx = eigenvalues.argsort()
-            evals_sorted = eigenvalues[idx]
             evecs_sorted = eigenvectors[:, idx]
 
             # Extract directions

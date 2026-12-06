@@ -65,6 +65,11 @@ def _get_cached_css() -> str:
         background: transparent !important;
     }}
 
+    /* Hide the Fork and GitHub source buttons Streamlit Cloud adds to the toolbar */
+    [data-testid="stToolbarActions"] {{
+        display: none !important;
+    }}
+
     .stApp,
     .stApp p,
     .stApp span,
