@@ -308,7 +308,8 @@ def _go(page: str):
 
 APP_LEDE = (
     "Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four "
-    "spacecraft and study them in one place: event overviews, plasma parameters, power and wavelet "
+    "spacecraft and study them in one place: event overviews, the upstream solar wind and the region of "
+    "the interval, plasma parameters, power and wavelet "
     "spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, "
     "scale-dependent kurtosis and PVI. "
     "Data come straight from the MMS Science Data Center."
@@ -1007,7 +1008,9 @@ def render_sidebar() -> int:
                 products, sc, when = _request_summary(req)
                 st.markdown(f"<div class='sb-card'><b>{products}</b><br>{sc}, "
                             f"{_duration_text(*[pd.Timestamp(t) for t in req['trange']])}"
-                            f"<br><span class='mono'>{when}</span></div>", unsafe_allow_html=True)
+                            f"<br><span class='mono'>{when}</span>"
+                            + (f"<br>{reg}" if (reg := region_label(st.session_state.get('download_info', {})))
+                               else "") + "</div>", unsafe_allow_html=True)
                 c1, c2 = st.columns(2)
                 if c1.button("← Earlier", width="stretch", help="Same products, the window just before this one"):
                     with st.spinner("Loading"):
@@ -1502,6 +1505,346 @@ def _parse_freqs(text: str):
         if part:
             out.append(float(part))
     return sorted(out)
+
+
+# ============================================================================
+# Solar wind and region
+# ============================================================================
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=8)
+def _context_inputs(probe: str, trange: tuple):
+    """OMNI around the interval and MEC positions (GSE, GSM) of one spacecraft."""
+    from datetime import datetime, timedelta
+    from downloader import load_omni, load_products
+    fmt = '%Y-%m-%d %H:%M:%S'
+    t0, t1 = datetime.strptime(trange[0], fmt), datetime.strptime(trange[1], fmt)
+    pad = max(timedelta(hours=2), (t1 - t0))
+    omni = load_omni(t0 - pad, t1 + pad)
+    wide = [(t0 - timedelta(hours=3)).strftime(fmt), (t1 + timedelta(hours=3)).strftime(fmt)]
+    pos = {}
+    for c in ('gse', 'gsm'):
+        df = load_products(resolve('mec', probe, 'srvy', 'epht89q', 'Position', '', c), wide)['MEC']
+        pos[c] = df[['X', 'Y', 'Z']] / 6371.2
+    return omni, pos['gse'], pos['gsm']
+
+
+def _upstream_at(omni, index):
+    """OMNI interpolated to the given times; short gaps (up to 10 min) are bridged."""
+    if omni.empty:
+        return omni.reindex(index)
+    o = omni.interpolate(method='time', limit=10, limit_area='inside')
+    return o.reindex(o.index.union(index)).interpolate(method='time', limit_area='inside').reindex(index)
+
+
+_REGION_COLORS = {'Solar wind': '#e6a100', 'Magnetosheath': '#2e8b57', 'Magnetosphere': '#3566d6',
+                  'Unknown': '#888888'}
+
+
+def _region_result(probe, trange):
+    """Region of the interval from the model boundaries, cached per session."""
+    import pandas as pd
+    from physics import classify_region
+    omni, gse, gsm = _context_inputs(probe, tuple(trange))
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    sel = (gse.index >= t0 - pd.Timedelta(seconds=45)) & (gse.index <= t1 + pd.Timedelta(seconds=45))
+    g, m = gse[sel], gsm.reindex(gse.index[sel], method='nearest', tolerance=pd.Timedelta(seconds=20))
+    up = _upstream_at(omni, g.index)
+    if g.empty:
+        raise ValueError("no MEC positions in this interval")
+    nominal = bool(up[['Pdyn', 'Bz_GSM']].isna().all().any())
+    if nominal:
+        # No OMNI yet: average solar wind (Pdyn 2 nPa, Bz 0) and the unscaled Fairfield shock
+        up['Pdyn'], up['Bz_GSM'], up['BSN_x'] = 2.0, 0.0, np.nan
+    # Fill a missing upstream value with the interval median, so every position is classified
+    for c in ('Pdyn', 'Bz_GSM', 'BSN_x'):
+        up[c] = up[c].fillna(up[c].median())
+    nose = np.hypot(np.hypot(up['BSN_x'], up['BSN_y'].fillna(0)), up['BSN_z'].fillna(0)).to_numpy()
+    if nominal or not np.isfinite(nose).any():
+        from physics import FAIRFIELD_BS_NOSE
+        nose = np.full(len(up), FAIRFIELD_BS_NOSE)
+    res = classify_region(g.to_numpy(), m.to_numpy(), up['Pdyn'].to_numpy(), up['Bz_GSM'].to_numpy(), nose)
+    return dict(omni=omni, gse=gse, gsm=gsm, times=g.index, up=up, nose=nose, nominal=nominal, **res)
+
+
+def region_label(info) -> str:
+    """Short region label of the loaded interval if already computed this session, else ''."""
+    probe, trange = _plasma_probe(info), info.get('trange')
+    res = st.session_state.get('region_cache', {}).get((probe, tuple(trange or ())))
+    if not res:
+        return ''
+    reg = pd_mode(res['region'])
+    near = pd_mode(res['near'])
+    return reg + (f", near the {near}" if near else '')
+
+
+def pd_mode(values) -> str:
+    vals, counts = np.unique(np.asarray(values, dtype=str), return_counts=True)
+    return str(vals[np.argmax(counts)]) if len(vals) else ''
+
+
+def render_context_page(datasets: dict, info: dict, subsample_pts: int):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from plots import lab_style, auto_legend, PLOTLY_CONFIG
+    from physics import shue_magnetopause, fairfield_bow_shock
+    st.markdown("### Solar Wind and Region")
+    probes = [str(p) for p in (info.get('probes') or [info.get('probe')]) if str(p) in "1234"]
+    trange = info.get('trange')
+    if not probes or not trange or not trange[0]:
+        st.info("The solar wind and region need MMS data loaded from the SDC (not an uploaded file).")
+        return
+    probe = st.selectbox("Spacecraft", probes, format_func=lambda p: f"MMS{p}", key="ctx_probe") \
+        if len(probes) > 1 else probes[0]
+    cache = st.session_state.setdefault('region_cache', {})
+    key = (probe, tuple(trange))
+    if key not in cache:
+        try:
+            with st.spinner("Loading OMNI solar wind and MEC positions"):
+                cache[key] = _region_result(probe, trange)
+        except Exception as e:
+            st.error(f"Could not determine the region: {e}")
+            return
+    res = cache[key]
+    up, times = res['up'], res['times']
+    if res.get('nominal'):
+        st.warning("OMNI has no solar wind data for this interval yet (it is published one to two months "
+                   "behind). The region uses average conditions, P_dyn 2 nPa and B_z 0, so treat it as a rough "
+                   "guide; the model field is not computed.")
+
+    # --- Region ---------------------------------------------------------------
+    regions, counts = np.unique(res['region'].astype(str), return_counts=True)
+    main_reg = str(regions[np.argmax(counts)])
+    near = pd_mode(res['near'])
+    pos = res['gse'].reindex(times).to_numpy()
+    r_med = float(np.nanmedian(res['r']))
+    mlt = (12 + np.degrees(np.arctan2(np.nanmedian(res['gsm'].reindex(times)['Y']),
+                                      np.nanmedian(res['gsm'].reindex(times)['X']))) / 15) % 24
+    d_mp, d_bs = float(np.nanmedian(res['d_mp'])), float(np.nanmedian(res['d_bs']))
+    mixed = ", ".join(f"{r} {100 * c / counts.sum():.0f} %" for r, c in zip(regions, counts)) \
+        if len(regions) > 1 else ''
+    color = _REGION_COLORS.get(main_reg, '#888')
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        st.markdown(f"<div class='sb-card' style='border-left:4px solid {color}'>"
+                    f"<div style='font-size:0.8rem;opacity:.7'>MMS{probe}, model region</div>"
+                    f"<div style='font-size:1.6rem;font-weight:600'>{main_reg}</div>"
+                    f"<div>{'Near the ' + near + ', within the model scatter' if near else ''}</div>"
+                    f"<div style='opacity:.7'>{mixed}</div></div>", unsafe_allow_html=True)
+    with c2:
+        r_e = "R<sub>E</sub>"
+        rows = [("Position (GSE)", f"X {np.nanmedian(pos[:, 0]):.1f}, Y {np.nanmedian(pos[:, 1]):.1f}, "
+                                   f"Z {np.nanmedian(pos[:, 2]):.1f} {r_e}"),
+                ("Distance, local time", f"{r_med:.1f} {r_e}, {mlt:.1f} h MLT"),
+                ("Magnetopause", f"{abs(d_mp):.1f} {r_e} {'outside' if d_mp > 0 else 'inside'}")]
+        if np.isfinite(d_bs):
+            rows.append(("Bow shock", f"{abs(d_bs):.1f} {r_e} {'upstream' if d_bs > 0 else 'downstream'}"))
+        fgm = next((df for k, df in datasets.items() if df.attrs.get('instrument') == 'FGM'
+                    and str(df.attrs.get('probe', probe)) == probe and 'Bt' in df), None)
+        b_imf = float(np.nanmedian(up['B']))
+        if fgm is not None and np.isfinite(b_imf) and b_imf > 0:
+            rows.append(("|B| / |B<sub>IMF</sub>|", f"{np.nanmedian(fgm['Bt']) / b_imf:.2g}"))
+        st.markdown("<table class='lab-stats'>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows)
+                    + "</table>", unsafe_allow_html=True)
+        st.caption("Distances are the shortest ones to the model surfaces. |B| / |B_IMF| is about 1 in the "
+                   "solar wind and grows to 2 to 4 across the bow shock, more in the pile-up region at the "
+                   "magnetopause.")
+
+    if not res.get('nominal'):
+        _render_omni(res, up, trange)
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+
+    # --- Position against the boundaries ----------------------------------------
+    st.markdown("#### Position Against the Model Boundaries")
+    pdyn, bz = float(np.nanmedian(up['Pdyn'])), float(np.nanmedian(up['Bz_GSM']))
+    nose = float(np.nanmedian(res['nose']))
+    th = np.linspace(0, np.radians(150), 300)
+    r_mp = shue_magnetopause(th, pdyn, bz)
+    phi = np.linspace(-np.radians(150), np.radians(150), 600)
+    r_bs = fairfield_bow_shock(phi, nose)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=np.r_[r_mp * np.cos(th)][::-1].tolist() + (r_mp * np.cos(th)).tolist(),
+                             y=(-r_mp * np.sin(th))[::-1].tolist() + (r_mp * np.sin(th)).tolist(),
+                             mode='lines', name='Magnetopause (Shue et al. 1998)',
+                             line=dict(color=_REGION_COLORS['Magnetosphere'], width=2)))
+    fig.add_trace(go.Scatter(x=r_bs * np.cos(phi), y=r_bs * np.sin(phi), mode='lines',
+                             name='Bow shock (Fairfield 1971, scaled)',
+                             line=dict(color=_REGION_COLORS['Solar wind'], width=2)))
+    track = res['gse']
+    rho = np.sign(track['Y'].where(track['Y'] != 0, 1)) * np.hypot(track['Y'], track['Z'])
+    fig.add_trace(go.Scatter(x=track['X'], y=rho, mode='lines', name=f'MMS{probe} orbit, ±3 h',
+                             line=dict(color='#444', width=2)))
+    sel = (track.index >= t0) & (track.index <= t1)
+    xs = track['X'][sel] if sel.any() else track['X'].reindex(times)
+    ys = rho[sel] if sel.any() else rho.reindex(times)
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode='lines+markers', name='Loaded interval',
+                             line=dict(color='#d62728', width=3), marker=dict(size=7, color='#d62728')))
+    ang = np.linspace(0, 2 * np.pi, 80)
+    fig.add_trace(go.Scatter(x=np.cos(ang), y=np.sin(ang), fill='toself', mode='lines', name='Earth',
+                             line=dict(color='black', width=1), fillcolor='#cfd8e3', showlegend=False))
+    x_hi = max(nose + 5, float(np.nanmax(track['X'])) + 4)
+    x_lo = min(-25.0, float(np.nanmin(track['X'])) - 4)
+    y_lim = max(25.0, float(np.nanmax(np.abs(rho))) + 4)
+    lab_style(fig, height=560, xtitle="X GSE [R<sub>E</sub>]",
+              ytitle="±√(Y² + Z²) GSE [R<sub>E</sub>], sign of Y",
+              title=f"MMS{probe} | {t0:%d %B %Y} | P<sub>dyn</sub> {pdyn:.2f} nPa, B<sub>z</sub> {bz:.1f} nT")
+    fig.update_xaxes(range=[x_hi, x_lo], scaleanchor='y', scaleratio=1, constrain='domain')
+    fig.update_yaxes(range=[-y_lim, y_lim], constrain='domain')
+    st.plotly_chart(auto_legend(fig, width=900), width="stretch", config=PLOTLY_CONFIG)
+    st.caption(
+        "The magnetopause is the Shue et al. (1998) model for the upstream P_dyn and B_z (GSM). The bow shock is "
+        "the Fairfield (1971) average surface scaled so its nose matches the OMNI bow shock nose (Farris and "
+        "Russell 1994 standoff distance). Both surfaces are taken as rotationally symmetric about the X axis. "
+        "Distances are the shortest ones from the spacecraft to each surface. The models scatter by about "
+        "1 R_E (magnetopause) and 1.5 R_E (bow shock): near a boundary, check the region in the data, for "
+        "example the ion spectrogram or |B| / |B_IMF|.")
+    if len(times) > 2:
+        figd = go.Figure()
+        figd.add_trace(go.Scatter(x=times, y=res['d_mp'], mode='lines+markers', name='To the magnetopause',
+                                  line=dict(color=_REGION_COLORS['Magnetosphere'])))
+        if np.isfinite(res['d_bs']).any():
+            figd.add_trace(go.Scatter(x=times, y=res['d_bs'], mode='lines+markers', name='To the bow shock',
+                                      line=dict(color=_REGION_COLORS['Solar wind'])))
+        figd.add_hline(y=0, line=dict(color='black', width=1))
+        lab_style(figd, height=320, xtitle="Epoch [UTC]", ytitle="Distance [R<sub>E</sub>]")
+        st.plotly_chart(auto_legend(figd, width=1100), width="stretch", config=PLOTLY_CONFIG)
+        st.caption("Shortest distance to each model surface; positive outside the magnetopause, or upstream "
+                   "of the bow shock.")
+
+    # --- Tsyganenko model field -------------------------------------------------
+    if not res.get('nominal'):
+        st.markdown("#### Model Magnetic Field (IGRF and Tsyganenko T96)")
+        _render_t96(datasets, res, probe, up)
+
+
+def _render_omni(res, up, trange):
+    """Upstream solar wind: medians over the interval and the OMNI time series around it."""
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from plots import lab_style, PLOTLY_CONFIG
+    st.markdown("#### Upstream Solar Wind (OMNI)")
+    med = up.median(numeric_only=True)
+    cone = np.degrees(np.arccos(np.clip(np.abs(med.get('Bx', np.nan)) / med.get('B', np.nan), 0, 1)))
+    vals = [("|B| [nT]", f"{med['B']:.1f}"), ("B_z GSM [nT]", f"{med['Bz_GSM']:.1f}"),
+            ("B_y GSM [nT]", f"{med['By_GSM']:.1f}"), ("Cone Angle", f"{cone:.0f}°"),
+            ("Speed [km/s]", f"{med['V']:.0f}"), ("Density [cm⁻³]", f"{med['n']:.1f}"),
+            ("P_dyn [nPa]", f"{med['Pdyn']:.2f}"), ("Proton β", f"{med['beta']:.2g}"),
+            ("Alfvén Mach", f"{med['M_A']:.1f}"), ("Magnetosonic Mach", f"{med['M_ms']:.1f}"),
+            ("SYM-H [nT]", f"{med['SYM_H']:.0f}"), ("Shock Nose [R_E]", f"{np.nanmedian(res['nose']):.1f}")]
+    cols = st.columns(4)
+    for i, (a, b) in enumerate(vals):
+        cols[i % 4].metric(a, b.replace("nan", "n/a"))
+    st.caption("Medians over the interval of 1-min OMNI data, already time-shifted to the bow shock nose "
+               "(King and Papitashvili 2005). Cone angle: between the IMF and the Sun-Earth line; below "
+               "about 45° the subsolar shock is quasi-parallel and a foreshock forms upstream of it.")
+
+    o = res['omni']
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    panels = [("B [nT]", [('B', '|B|', 'black'), ('Bz_GSM', 'B<sub>z</sub> GSM', '#d62728'),
+                          ('By_GSM', 'B<sub>y</sub> GSM', '#1f77b4')]),
+              ("V [km/s]", [('V', 'V', 'black')]),
+              ("n [cm⁻³]", [('n', 'n', 'black')]),
+              ("P<sub>dyn</sub> [nPa]", [('Pdyn', 'P<sub>dyn</sub>', 'black')]),
+              ("Mach", [('M_A', 'M<sub>A</sub>', 'black'), ('M_ms', 'M<sub>ms</sub>', '#d62728')]),
+              ("SYM-H [nT]", [('SYM_H', 'SYM-H', 'black')])]
+    fig = make_subplots(rows=len(panels), cols=1, shared_xaxes=True, vertical_spacing=0.025)
+    for i, (ytitle, series) in enumerate(panels, start=1):
+        for col, name, colr in series:
+            if col in o:
+                fig.add_trace(go.Scattergl(x=o.index, y=o[col], mode='lines', name=name,
+                                           line=dict(color=colr, width=1.2), showlegend=len(series) > 1),
+                              row=i, col=1)
+        fig.add_vrect(x0=t0, x1=t1, fillcolor='#3566d6', opacity=0.25, line_width=0, row=i, col=1)
+    lab_style(fig, height=760)
+    for i, (ytitle, _) in enumerate(panels, start=1):  # after lab_style, which resets the titles
+        fig.update_yaxes(title_text=ytitle, title_font=dict(size=13), row=i, col=1)
+    fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'),
+                      margin=dict(t=50))
+    fig.update_xaxes(title_text="Epoch [UTC]", row=len(panels), col=1)
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    if len(o):
+        st.caption(f"1-min OMNI, {o.index[0]:%d %B %Y %H:%M} to {o.index[-1]:%d %B %Y %H:%M} UTC. "
+                   "The shaded band is the loaded interval.")
+
+
+def _render_t96(datasets, res, probe, up):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from plots import lab_style, PLOTLY_CONFIG
+    from physics import T96_VALID
+    times = res['times']
+    if len(times) > 400:
+        times = times[np.linspace(0, len(times) - 1, 400).astype(int)]
+    gsm = res['gsm'].reindex(times, method='nearest', tolerance=pd.Timedelta(seconds=20)).to_numpy()
+    upt = up.reindex(times)
+    try:
+        model = _t96_cached(times.values, gsm, upt['Pdyn'].to_numpy(), upt['SYM_H'].to_numpy(),
+                            upt['By_GSM'].to_numpy(), upt['Bz_GSM'].to_numpy())
+    except ImportError:
+        st.info("The geopack package is not installed, so the model field is not available.")
+        return
+    med = upt.median(numeric_only=True)
+    labels = {'Pdyn': 'P_dyn', 'SYM_H': 'SYM-H', 'By_GSM': 'B_y', 'Bz_GSM': 'B_z'}
+    out = [f"{labels[k]} {med[k]:.3g} (fitted {lo:g} to {hi:g})" for k, (lo, hi) in T96_VALID.items()
+           if np.isfinite(med.get(k, np.nan)) and not (lo <= med[k] <= hi)]
+    reg = pd_mode(res['region'])
+    if reg != 'Magnetosphere':
+        st.caption(f"The spacecraft is in the {reg.lower()}: T96 describes the field inside the magnetopause "
+                   "only, so the comparison below is not meaningful here.")
+    if out:
+        st.warning("Upstream conditions outside the T96 fitting range: " + "; ".join(out) + ".")
+    fgm = next((df for k, df in datasets.items() if df.attrs.get('instrument') == 'FGM'
+                and str(df.attrs.get('probe', probe)) == probe and {'Bx', 'By', 'Bz'} <= set(df.columns)), None)
+    coord = (fgm.attrs.get('coord') or '').lower() if fgm is not None else 'gsm'
+    if coord not in ('gse', 'gsm'):
+        st.caption(f"FGM is loaded in {coord.upper()}; load it in GSE or GSM to compare with the model.")
+        coord = 'gsm'
+        fgm = None
+    b_mod = model[coord]
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03)
+    colors = ['#1f77b4', '#2ca02c', '#d62728', 'black']
+    names = ['B<sub>x</sub>', 'B<sub>y</sub>', 'B<sub>z</sub>', '|B|']
+    obs = None
+    if fgm is not None:
+        obs = fgm[['Bx', 'By', 'Bz']].resample('30s').mean()
+        obs = obs.reindex(obs.index.union(times)).interpolate(method='time', limit_area='inside').reindex(times)
+        obs = obs.to_numpy()
+    for i in range(4):
+        m = b_mod[:, i] if i < 3 else np.linalg.norm(b_mod, axis=1)
+        if obs is not None:
+            ob = obs[:, i] if i < 3 else np.linalg.norm(obs, axis=1)
+            fig.add_trace(go.Scatter(x=times, y=ob, mode='lines', name='FGM (30 s means)',
+                                     line=dict(color=colors[i], width=1.6), showlegend=i == 0,
+                                     legendgroup='obs'), row=i + 1, col=1)
+        fig.add_trace(go.Scatter(x=times, y=m, mode='lines', name='IGRF + T96',
+                                 line=dict(color=colors[i], width=1.6, dash='dash'), showlegend=i == 0,
+                                 legendgroup='mod'), row=i + 1, col=1)
+    lab_style(fig, height=640)
+    for i in range(4):
+        fig.update_yaxes(title_text=f"{names[i]} {coord.upper()} [nT]" if i < 3 else "|B| [nT]",
+                         title_font=dict(size=13), row=i + 1, col=1)
+    fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'),
+                      margin=dict(t=50))
+    fig.update_xaxes(title_text="Epoch [UTC]", row=4, col=1)
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    if obs is not None:
+        d = obs - b_mod
+        st.caption(f"Median ΔB = B_FGM − B_model: x {np.nanmedian(d[:, 0]):.1f}, y {np.nanmedian(d[:, 1]):.1f}, "
+                   f"z {np.nanmedian(d[:, 2]):.1f} nT; |ΔB| {np.nanmedian(np.linalg.norm(d, axis=1)):.1f} nT. "
+                   f"Dipole tilt {np.nanmedian(model['tilt']):.1f}°.")
+    else:
+        st.caption("Load FGM for this spacecraft to compare the model with the measured field.")
+    st.caption("IGRF internal field plus the T96 external field (Tsyganenko 1995; Tsyganenko and Stern 1996), "
+               "driven by the OMNI dynamic pressure, B_y and B_z (GSM) and SYM-H in place of Dst, computed with "
+               "the geopack package at the MEC positions (30 s).")
+
+
+@st.cache_data(show_spinner="Computing the T96 model field", ttl=3600, max_entries=8)
+def _t96_cached(times, gsm, pdyn, symh, by, bz):
+    from physics import tsyganenko_t96
+    return tsyganenko_t96(times, gsm, pdyn, symh, by, bz)
 
 
 def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
@@ -2440,6 +2783,7 @@ PAGE_TITLES = {
     'render_time_series_analysis': "Time Series",
     'render_summary_analysis': "Interval Summary",
     'render_plasma_page': "Plasma Parameters",
+    'render_context_page': "Solar Wind and Region",
     'render_psd_analysis': "Power Spectral Density (PSD)",
     'render_wavelet_analysis': "Wavelet Spectrogram",
     'render_pdf_analysis': "PDF and Moments",
@@ -2468,7 +2812,8 @@ def main():
         "Data": [PAGES['load']],
         "Inspect": [page('overview', render_overview, 'overview'),
                     page('ts', render_time_series_analysis, 'time-series'),
-                    page('summary', render_summary_analysis, 'summary')],
+                    page('summary', render_summary_analysis, 'summary'),
+                    page('context', render_context_page, 'solar-wind')],
         "Plasma": [page('plasma', render_plasma_page, 'plasma')],
         "Spectra": [page('psd', render_psd_analysis, 'psd'),
                     page('wavelet', render_wavelet_analysis, 'wavelet')],

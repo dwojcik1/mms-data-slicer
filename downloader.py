@@ -6,7 +6,7 @@ Download MMS mission data from NASA CDAWeb or the LASP MMS Science Data Center.
 
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import warnings
 import tempfile
@@ -1095,3 +1095,96 @@ def burst_intervals(events: pd.DataFrame) -> pd.DataFrame:
         else:
             out.append({'start': row.start, 'end': row.end, 'segments': 1, 'comment': row.description})
     return pd.DataFrame(out, columns=['start', 'end', 'segments', 'comment'])
+
+
+# --- OMNI solar wind (CDAWeb) -----------------------------------------------
+
+CDAWEB_REST = "https://cdaweb.gsfc.nasa.gov/WS/cdasr/1/dataviews/sp_phys/datasets"
+# 1-min OMNI, time-shifted to the bow shock nose (King and Papitashvili 2005)
+OMNI_VARS = {
+    'F': 'B', 'BX_GSE': 'Bx', 'BY_GSM': 'By_GSM', 'BZ_GSM': 'Bz_GSM', 'flow_speed': 'V',
+    'Vx': 'Vx', 'Vy': 'Vy', 'Vz': 'Vz', 'proton_density': 'n', 'T': 'T', 'Pressure': 'Pdyn',
+    'Beta': 'beta', 'Mach_num': 'M_A', 'Mgs_mach_num': 'M_ms', 'BSN_x': 'BSN_x', 'BSN_y': 'BSN_y',
+    'BSN_z': 'BSN_z', 'SYM_H': 'SYM_H',
+}
+OMNI_DIR = CACHE_DIR / 'omni'
+
+
+def _omni_day(day: datetime) -> pd.DataFrame:
+    """One UTC day of 1-min OMNI from the CDAWeb REST service, fill values as NaN."""
+    import cdflib
+    t0 = day.strftime('%Y%m%dT000000Z')
+    t1 = (day + timedelta(days=1)).strftime('%Y%m%dT000000Z')
+    url = f"{CDAWEB_REST}/OMNI_HRO_1MIN/data/{t0},{t1}/{','.join(OMNI_VARS)}"
+    session = _get_requests_session()
+    r = session.get(url, params={'format': 'cdf'}, headers={'Accept': 'application/json'},
+                    timeout=HTTP_TIMEOUT)
+    if r.status_code == 404:  # CDAWeb answers 404 for a range with no data
+        raise ValueError(f"no OMNI data for {day:%Y-%m-%d}")
+    r.raise_for_status()
+    files = [f['Name'] for f in r.json().get('FileDescription', []) if f.get('Name')]
+    if not files:
+        raise ValueError(f"no OMNI data for {day:%Y-%m-%d}")
+    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        with session.get(files[0], timeout=HTTP_TIMEOUT) as resp:
+            resp.raise_for_status()
+            with open(tmp_path, 'wb') as f:
+                f.write(resp.content)
+        cdf = cdflib.CDF(tmp_path)
+        zvars = set(cdf.cdf_info().zVariables)
+        times = _epoch_to_datetime64(cdf.varget('Epoch'))
+        cols = {}
+        for var, name in OMNI_VARS.items():
+            if var not in zvars:
+                continue
+            v = np.asarray(cdf.varget(var), dtype=np.float64)
+            fill = cdf.varattsget(var).get('FILLVAL')
+            if fill is not None:
+                v[np.isclose(v, float(np.asarray(fill).ravel()[0]))] = np.nan
+            v[np.abs(v) >= 9.99e4] = np.nan   # fill values are runs of 9s
+            cols[name] = v
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    df = pd.DataFrame(cols, index=pd.DatetimeIndex(times, name='time'))
+    for name in ('B', 'Bx', 'By_GSM', 'Bz_GSM', 'BSN_x', 'BSN_y', 'BSN_z'):
+        if name in df:
+            df.loc[df[name].abs() >= 9999, name] = np.nan
+    for name, bad in (('n', 999), ('Pdyn', 99), ('M_A', 999), ('M_ms', 99), ('V', 9999), ('T', 9.99e6)):
+        if name in df:
+            df.loc[df[name] >= bad, name] = np.nan
+    return df
+
+
+def load_omni(start_time: datetime, end_time: datetime) -> pd.DataFrame:
+    """1-min OMNI solar wind and indices for [start, end]. Whole days are cached on disk;
+    the last 60 days are refetched after 12 hours, since OMNI fills in late."""
+    OMNI_DIR.mkdir(parents=True, exist_ok=True)
+    frames = []
+    day = datetime(start_time.year, start_time.month, start_time.day)
+    while day <= end_time:
+        path = OMNI_DIR / f"omni_1min_{day:%Y%m%d}.pkl"
+        recent = (datetime.now(timezone.utc).replace(tzinfo=None) - day).days < 60
+        fresh = path.exists() and (not recent or time.time() - path.stat().st_mtime < 12 * 3600)
+        if fresh:
+            df = pd.read_pickle(path)
+        else:
+            try:
+                df = _omni_day(day)
+            except ValueError:  # not published yet (OMNI runs one to two months behind)
+                df = None
+            if df is not None:
+                df.to_pickle(path)
+        if df is not None:
+            frames.append(df)
+        day += timedelta(days=1)
+    if not frames:
+        return pd.DataFrame({c: pd.Series(dtype='float64') for c in OMNI_VARS.values()},
+                            index=pd.DatetimeIndex([], name='time'))
+    df = pd.concat(frames).sort_index()
+    df = df[~df.index.duplicated()]
+    return df.loc[np.datetime64(start_time):np.datetime64(end_time)]

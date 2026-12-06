@@ -1,8 +1,8 @@
 # MMS Turbulence Lab
 
-Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis and PVI.
+Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, the upstream solar wind and the region of the interval, plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis and PVI.
 
-Live app: https://mms-data-slicer.streamlit.app
+Live app: https://mms-turbulence-lab.streamlit.app
 
 ## What it does
 
@@ -20,6 +20,7 @@ Live app: https://mms-data-slicer.streamlit.app
 - **Event overview:** B, E, density, ion and electron velocity, temperature and ion and electron energy spectrograms on a shared time axis, the standard MMS event plot.
 - **Time series** drawn with a min/max envelope so short spikes survive display subsampling; lines break at data gaps. Several datasets are stacked on one time axis, and four-spacecraft data are overlaid per component in the usual MMS colours.
 - **Formation:** separations, quality factor, elongation and planarity of the tetrahedron from MEC positions.
+- **Solar wind and region:** upstream solar wind and SYM-H from 1-min OMNI, the spacecraft position against the Shue et al. (1998) magnetopause and the Fairfield (1971) bow shock scaled to the OMNI shock nose, and a label for the interval (solar wind, magnetosheath or magnetosphere, and whether it is near a boundary). The measured field is compared with IGRF plus the Tsyganenko T96 model.
 - **Interval summary:** coverage and gaps of every dataset; mean field, fluctuation amplitude δ/|⟨V⟩|, variance anisotropy, correlation time, number of correlation times and stationarity for vector fields; statistics of every variable.
 
 **Plasma**
@@ -58,6 +59,7 @@ Python 3.14 needs numpy 2.3 or newer (pinned in `requirements.txt`).
 - FEEPS and EIS omnidirectional spectra are the median over the working telescopes, which is robust to a single bad eye. The FEEPS integral channel is removed. Flat-field corrections are not applied, so use PySPEDAS for publication-grade energetic particle spectra.
 - FEEPS survey files are large (90 to 250 MB per day); the first load of a day takes a while, later loads use the local file cache.
 - LMN coordinates for FGM come from minimum variance analysis of the loaded interval.
+- The region label comes from empirical boundary models, which scatter by about 1 R_E (magnetopause) and 1.5 R_E (bow shock); near a boundary, confirm it in the data. T96 describes the field inside the magnetopause only, and SYM-H stands in for Dst.
 
 ## Files
 
@@ -65,8 +67,8 @@ Python 3.14 needs numpy 2.3 or newer (pinned in `requirements.txt`).
 | --- | --- |
 | `main.py` | Streamlit app: data form, analysis pages, export |
 | `catalog.py` | Instruments, data rates, datatypes, variables and units |
-| `downloader.py` | SDC and CDAWeb download, CDF reading, disk cache, data availability |
-| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, PVI, plasma parameters, formation |
+| `downloader.py` | SDC and CDAWeb download, OMNI solar wind, CDF reading, disk cache, data availability |
+| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, PVI, plasma parameters, formation, magnetopause and bow shock models, region, Tsyganenko field |
 | `plots.py` | Plotly figures, spectrograms, orbit plots |
 | `styles.py` | Theme |
 | `mission_svg.py` | Diagrams in the mission dialog |

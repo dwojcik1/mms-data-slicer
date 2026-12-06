@@ -2,9 +2,9 @@
 
 ## Purpose
 
-MMS Turbulence Lab is a web application for studying plasma turbulence with data from NASA's Magnetospheric Multiscale (MMS) mission. It reads level 2 data (FSM: level 3) directly from the MMS Science Data Center (SDC) at LASP and turns an interval of interest into the standard set of turbulence diagnostics: event overview, plasma parameters, power and wavelet spectra, probability density functions, structure functions, scale-dependent kurtosis and the partial variance of increments (PVI). Everything runs in the browser, with no local installation or data download needed.
+MMS Turbulence Lab is a web application for studying plasma turbulence with data from NASA's Magnetospheric Multiscale (MMS) mission. It reads level 2 data (FSM: level 3) directly from the MMS Science Data Center (SDC) at LASP and turns an interval of interest into the standard set of turbulence diagnostics: event overview, upstream solar wind and region, plasma parameters, power and wavelet spectra, probability density functions, structure functions, scale-dependent kurtosis and the partial variance of increments (PVI). Everything runs in the browser, with no local installation or data download needed.
 
-- Live app: https://mms-data-slicer.streamlit.app
+- Live app: https://mms-turbulence-lab.streamlit.app
 - Source: https://github.com/dwojcik1/mms-data-slicer
 - Author: Dariusz Wójcik, https://dwojcik1.github.io
 
@@ -18,6 +18,7 @@ The app is organised as a sequence of pages in the sidebar, grouped by step.
 | Inspect | Event Overview | The standard MMS event plot: B, E, density, ion and electron velocity, temperature and ion and electron energy spectrograms on a shared time axis. Each panel loads on its own and is kept for the interval. |
 | | Time Series | Every loaded dataset, stacked on one time axis; four-spacecraft data overlaid in the MMS colours. |
 | | Interval Summary | Coverage and gaps, mean field, fluctuation amplitude, variance anisotropy, correlation time, stationarity, statistics of every variable. |
+| | Solar Wind and Region | Upstream solar wind from OMNI, the position against model magnetopause and bow shock, the region label, and the measured field against IGRF plus Tsyganenko T96. |
 | Plasma | Plasma Parameters | β, Alfvén speed and Mach number, characteristic frequencies, inertial lengths, gyroradii, their Taylor-shifted frequencies and the spacecraft separation in plasma scales. |
 | Spectra | Power Spectral Density (PSD) | Welch spectrum of a variable or of the trace of a vector, split into power-law ranges and classified against the plasma scales. |
 | | Wavelet Spectrogram | Morlet wavelet power in PSD units with the cone of influence and the plasma frequencies. |
@@ -69,6 +70,21 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
 - **PVI:** |ΔB(t, τ)| / √⟨|ΔB|²⟩ (Greco et al. 2008, 2018), averaged over the whole interval or over a moving window. Each value is placed at the centre of its increment.
 - **Gaps:** all increments are computed on a uniform time grid with gaps as NaN, so an increment never spans a data gap.
 
+### Solar wind and region
+
+- **Upstream conditions:** 1-min OMNI (King and Papitashvili 2005), already time-shifted to the bow shock nose. It is read from the CDAWeb REST service and kept in a day cache. The page shows field, speed, density, dynamic pressure, β, Alfvén and magnetosonic Mach numbers, cone angle and SYM-H.
+- **Magnetopause:** Shue et al. (1998), driven by the OMNI dynamic pressure and B_z (GSM), evaluated in GSM.
+- **Bow shock:** the Fairfield (1971) average surface, with the coefficients of the SPEDAS `bshock_2` routine (nose at 14.33 R_E). It is scaled self-similarly so the nose matches the OMNI bow shock nose, which OMNI computes from the Farris and Russell (1994) standoff distance.
+- **Region:** each MEC position (30 s) is classed as magnetosphere, magnetosheath or solar wind.
+  - Inside or outside each surface is decided in the position's own direction from the Earth, with both surfaces taken as rotationally symmetric about the X axis.
+  - Distances are the shortest ones to each surface.
+  - Within 1 R_E of the magnetopause or 1.5 R_E of the bow shock, the label adds "near the boundary", about the scatter of the models.
+- **|B| / |B_IMF|:** when FGM is loaded, this ratio is shown as an independent check. It is about 1 in the solar wind and 2 to 4 in the magnetosheath.
+- **Model field:** IGRF plus T96 (Tsyganenko 1995; Tsyganenko and Stern 1996), computed with the `geopack` package at the MEC positions.
+  - Driven by OMNI P_dyn, B_y, B_z and SYM-H in place of Dst.
+  - Compared with 30-s means of FGM in GSE or GSM.
+  - The app warns outside the T96 fitting range, and when the spacecraft is not inside the magnetopause.
+
 ### Plasma parameters
 
 - **Inputs:** FGM field and FPI ion and electron moments, as medians over the interval.
@@ -87,8 +103,8 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
 | --- | --- |
 | `main.py` | Streamlit app: navigation, data form, sidebar, analysis pages, export |
 | `catalog.py` | Instruments, data rates, datatypes, variables and units |
-| `downloader.py` | SDC and CDAWeb access, CDF reading, file and dataset caches, availability, download estimate |
-| `physics.py` | Spectra, range fitting and classification, wavelets, statistics, structure functions, PVI, plasma parameters, formation geometry |
+| `downloader.py` | SDC and CDAWeb access, OMNI solar wind, CDF reading, file and dataset caches, availability, download estimate |
+| `physics.py` | Spectra, range fitting and classification, wavelets, statistics, structure functions, PVI, plasma parameters, formation geometry, boundary models, region, Tsyganenko field |
 | `plots.py` | Plotly figures, spectrograms, automatic legend placement, orbit plots |
 | `styles.py` | Theme |
 | `mission_svg.py` | Diagrams in the Mission Info dialog |
@@ -101,6 +117,7 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
 - Plotly for figures.
 - cdflib for reading CDF files.
 - requests for HTTP access.
+- geopack for IGRF and the Tsyganenko models.
 
 ### Performance
 
@@ -119,13 +136,19 @@ The app runs on Streamlit Community Cloud from the `main` branch. A push to `mai
 - Benzi, R., et al. (1993). Extended self-similarity in turbulent flows. Phys. Rev. E 48, R29.
 - Burch, J. L., et al. (2016). Magnetospheric Multiscale overview and science objectives. Space Sci. Rev. 199, 5.
 - Chen, C. H. K., et al. (2014). Ion-scale spectral break of solar wind turbulence at high and low beta. Geophys. Res. Lett. 41, 8081.
+- Fairfield, D. H. (1971). Average and unusual locations of the Earth's magnetopause and bow shock. J. Geophys. Res. 76, 6700.
+- Farris, M. H., and Russell, C. T. (1994). Determining the standoff distance of the bow shock: Mach number dependence and use of models. J. Geophys. Res. 99, 17681.
 - Fuchs, A., et al. (2022). An open source package to perform basic and advanced statistical analysis of turbulence data and other complex systems. Phys. Fluids 34, 101801.
 - Greco, A., et al. (2008). Intermittent MHD structures and classical discontinuities. Geophys. Res. Lett. 35, L19111.
 - Greco, A., et al. (2018). Partial variance of increments method in solar wind observations and plasma simulations. Space Sci. Rev. 214, 1.
+- King, J. H., and Papitashvili, N. E. (2005). Solar wind spatial scales in and comparisons of hourly Wind and ACE plasma and magnetic field data. J. Geophys. Res. 110, A02104.
 - Kiyani, K. H., et al. (2015). Dissipation and heating in solar wind turbulence: from the macro to the micro and back again. Phil. Trans. R. Soc. A 373, 20140155.
 - Matthaeus, W. H., and Goldstein, M. L. (1986). Low-frequency 1/f noise in the interplanetary magnetic field. Phys. Rev. Lett. 57, 495.
 - Sahraoui, F., et al. (2009). Evidence of a cascade and dissipation of solar-wind turbulence at the electron gyroscale. Phys. Rev. Lett. 102, 231102.
 - Sahraoui, F., et al. (2010). Three dimensional anisotropic k spectra of turbulence at subproton scales in the solar wind. Phys. Rev. Lett. 105, 131101.
 - Sahraoui, F., et al. (2013). Scaling of the electron dissipation range of solar wind turbulence. ApJ 777, 15.
+- Shue, J.-H., et al. (1998). Magnetopause location under extreme solar wind conditions. J. Geophys. Res. 103, 17691.
 - Torrence, C., and Compo, G. P. (1998). A practical guide to wavelet analysis. Bull. Amer. Meteor. Soc. 79, 61.
+- Tsyganenko, N. A. (1995). Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause. J. Geophys. Res. 100, 5599.
+- Tsyganenko, N. A., and Stern, D. P. (1996). Modeling the global magnetic field of the large-scale Birkeland current systems. J. Geophys. Res. 101, 27187.
 - Welch, P. (1967). The use of fast Fourier transform for the estimation of power spectra. IEEE Trans. Audio Electroacoust. 15, 70.
