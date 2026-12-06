@@ -467,8 +467,22 @@ def _get_cached_css() -> str:
         background: transparent !important;
     }}
     table.lab-stats tr:first-child td {{ border-top: none !important; }}
-    .app-logo-wrap {{ line-height: 0; margin: 0 0 16px 0 !important; padding: 0 !important; }}
-    .app-logo-wrap img {{ max-width: 100%; height: auto; }}
+    /* Sidebar logo: a button drawn as the logo, lifted into the header row next to the collapse arrow */
+    [data-testid="stSidebarContent"] {{ position: relative; }}
+    [data-testid="stSidebarHeader"] {{ min-height: 84px; }}
+    .st-key-sb_logo {{ position: absolute; top: 16px; left: 24px; width: 144px; z-index: 2; }}
+    section[data-testid="stSidebar"] .st-key-sb_logo button,
+    section[data-testid="stSidebar"] .st-key-sb_logo button:hover,
+    section[data-testid="stSidebar"] .st-key-sb_logo button:focus,
+    section[data-testid="stSidebar"] .st-key-sb_logo button:active {{
+        width: 144px; height: 59px; min-height: 0; padding: 0;
+        border: none !important; border-radius: 4px; transform: none !important;
+        background: transparent url('app/static/logo.png') left center / contain no-repeat !important;
+        color: transparent !important; box-shadow: none !important;
+    }}
+    section[data-testid="stSidebar"] .st-key-sb_logo button p {{ font-size: 0 !important; }}
+    section[data-testid="stSidebar"] .st-key-sb_logo button:hover {{ opacity: 0.85; }}
+    section[data-testid="stSidebar"] .st-key-sb_logo button:focus-visible {{ box-shadow: {FOCUS_RING} !important; }}
     table.lab-stats td span.word {{ font-family: "Source Sans", "Source Sans Pro", sans-serif; }}
     table.lab-stats td:last-child {{
         text-align: right;

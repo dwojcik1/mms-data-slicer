@@ -347,23 +347,9 @@ def _request_summary(req: dict) -> tuple:
     return products, sc, when
 
 
-@st.cache_resource(show_spinner=False)
-def _logo_uri() -> str:
-    """assets/logo.png (transparent background) as a data URI, or '' if missing."""
-    import base64
-    from pathlib import Path
-    path = Path(__file__).parent / 'assets' / 'logo.png'
-    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode() if path.exists() else ''
-
-
 def render_data_loader():
     """Main page: what the app does, then the data form."""
-    logo = _logo_uri()
-    if logo:  # the logo carries the name, so it stands in for the page heading
-        st.markdown(f"<h1 class='app-logo-wrap'><img src='{logo}' alt='MMS Turbulence Laboratory' "
-                    f"width='380'></h1>", unsafe_allow_html=True)
-    else:
-        st.markdown("## MMS Turbulence Lab")
+    st.markdown("## MMS Turbulence Lab")
     st.markdown(f"<p class='lede'>{APP_LEDE}</p>", unsafe_allow_html=True)
 
     req = st.session_state.get('request')
@@ -1010,6 +996,10 @@ def render_sidebar() -> int:
     """Loaded data and interval stepping, display resolution, export, mission info."""
     import pandas as pd
     with st.sidebar:
+        # Logo at the top of the sidebar (placed by CSS in the header row); opens the home page
+        # without a reload, so the loaded data stay
+        if st.button("MMS Turbulence Laboratory, home", key="sb_logo"):
+            _go('load')
         data = st.session_state.get('data') or {}
         loaded = st.session_state.get('data_loaded', False) and data
         req = st.session_state.get('request')
