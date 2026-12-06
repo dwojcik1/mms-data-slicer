@@ -349,6 +349,8 @@ def _request_summary(req: dict) -> tuple:
 
 def render_data_loader():
     """Main page: what the app does, then the data form."""
+    from mission_svg import logo_svg
+    st.markdown(f"<div class='app-logo-wrap'>{logo_svg()}</div>", unsafe_allow_html=True)
     st.markdown("## MMS Turbulence Lab")
     st.markdown(f"<p class='lede'>{APP_LEDE}</p>", unsafe_allow_html=True)
 
@@ -1258,18 +1260,19 @@ def _render_formation(info: dict):
         st.caption(f"Formation shape not available for this interval ({e})")
         return
     med = geo.median()
-    c1, c2 = st.columns(2)
-    c3, c4 = st.columns(2)
-    c1.metric("Mean separation", f"{med['mean_sep']:.1f} km")
-    c2.metric("Shortest / longest pair", f"{geo['min_sep'].min():.0f} / {geo['max_sep'].max():.0f} km")
-    c3.metric("Quality factor Q", f"{med['q_rr']:.2f}",
-              help="(V / V_regular)^(1/3): the tetrahedron volume against a regular one with the same "
-                   "mean edge. 1 is regular; below about 0.6 curlometer and gradient estimates degrade.")
-    c4.metric("Elongation / planarity", f"{med['elongation']:.2f} / {med['planarity']:.2f}",
-              help="From the volumetric tensor (Robert et al. 1998): E = 1 − b/a, P = 1 − c/b, "
-                   "with a ≥ b ≥ c its semi-axes. Both 0 for a regular tetrahedron.")
-    st.caption(f"Medians over the interval from MEC positions (30 s). Formation centre "
-               f"({centre[0]:.1f}, {centre[1]:.1f}, {centre[2]:.1f}) R_E GSE.")
+    c1, c2 = st.columns(2, gap="large")
+    c1.markdown(_table_html([
+        ("Mean separation", f"{med['mean_sep']:.1f} km"),
+        ("Shortest, longest pair", f"{geo['min_sep'].min():.0f}, {geo['max_sep'].max():.0f} km"),
+        ("Quality factor Q", f"{med['q_rr']:.2f}"),
+        ("Elongation E, planarity P", f"{med['elongation']:.2f}, {med['planarity']:.2f}"),
+        ("Formation centre GSE", f"{centre[0]:.1f}, {centre[1]:.1f}, {centre[2]:.1f} R<sub>E</sub>")]),
+        unsafe_allow_html=True)
+    c2.caption("Medians over the interval from MEC positions (30 s). Q = (V / V_regular)^(1/3) compares the "
+               "tetrahedron volume with a regular one of the same mean edge: 1 is regular, and below about 0.6 "
+               "curlometer and gradient estimates degrade. E = 1 − b/a and P = 1 − c/b come from the "
+               "volumetric tensor with semi-axes a ≥ b ≥ c (Robert et al. 1998); both are 0 for a regular "
+               "tetrahedron.")
 
 
 
@@ -1460,10 +1463,12 @@ def render_plasma_page(datasets: dict, info: dict, subsample_pts: int):
             sep = float(geo['mean_sep'].median())
             lengths = {'d_e': params['Electron inertial length d_e'][0], 'ρ_e': params['Electron gyroradius ρ_e'][0],
                        'd_i': params['Ion inertial length d_i'][0], 'ρ_i': params['Ion gyroradius ρ_i'][0]}
-            cols = st.columns(4)
-            for col, (name, length) in zip(cols, lengths.items()):
-                col.metric(f"Separation / {name}", f"{sep / length:.3g}")
-            st.caption(f"Mean separation {sep:.1f} km. Below 1 the tetrahedron resolves that scale; "
+            c1, c2 = st.columns(2, gap="large")
+            c1.dataframe(pd.DataFrame({'Parameter': [f"Separation / {name}" for name in lengths],
+                                       'Value': [f"{sep / length:.3g}" for length in lengths.values()],
+                                       'Scale': [f"{name} = {length:.3g} km" for name, length in lengths.items()]}),
+                         hide_index=True, width="stretch", height=35 * (len(lengths) + 1) + 3)
+            c2.caption(f"Mean separation {sep:.1f} km. Below 1 the tetrahedron resolves that scale; "
                        "gradient and curlometer estimates need separations smaller than the structure.")
         except Exception as e:
             st.caption(f"Separation not available ({e})")
@@ -1491,11 +1496,19 @@ def _psd_of(df, col, fs):
     return total
 
 
+_MAGNITUDE_NAMES = {'bt': '|B|', 'et': '|E|', 'vt': '|V|'}
+
+
+def _col_name(col) -> str:
+    """Display name of a column: magnitudes as |B|, |E|, |V| rather than Bt, Et, Vt."""
+    return _MAGNITUDE_NAMES.get(str(col).lower(), str(col))
+
+
 def _var_label(df, col) -> str:
     label = df.attrs.get('label', '')
     if col == "Trace":
         return f"trace of {label or 'the vector'}"
-    return str(col)
+    return _col_name(col)
 
 
 def _parse_freqs(text: str):
@@ -1511,7 +1524,7 @@ def _parse_freqs(text: str):
 # Solar wind and region
 # ============================================================================
 
-ORBIT_PAD_H = 7  # hours of orbit shown either side of the interval
+ORBIT_PAD_H = 12  # hours of orbit shown either side of the interval
 
 
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=8)
@@ -1905,7 +1918,7 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     if st.session_state.get("psd_col") not in var_opts:
         st.session_state["psd_col"] = var_opts[0]
     col = c2.selectbox("Variable", var_opts, key="psd_col",
-                       format_func=lambda v: "Trace (sum of components)" if v == "Trace" else str(v))
+                       format_func=lambda v: "Trace (sum of components)" if v == "Trace" else _col_name(v))
     try:
         with _timed("PSD compute", st.session_state.get("perf_telemetry", False)):
             psd = _psd_of(df, col, _fs_override(df, info))
@@ -2107,7 +2120,7 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
     if st.session_state.get("wav_col") not in opts:
         st.session_state["wav_col"] = opts[0]
     col = c2.selectbox("Variable", opts, key="wav_col",
-                       format_func=lambda v: "Trace (sum of components)" if v == "Trace" else str(v))
+                       format_func=lambda v: "Trace (sum of components)" if v == "Trace" else _col_name(v))
     n_freq = c3.number_input("Frequencies", 30, 160, 80, 10, key="wav_nf")
 
     cols = comps if col == "Trace" else [col]
@@ -2226,9 +2239,9 @@ def _turbulence_intensity(df, col, s: dict) -> list:
     rows = []
     mean, std = s['mean'], s['std']
     if mean and abs(mean) > 0.2 * std:
-        rows.append((f"Turbulence intensity Ti of {col}", f"{100 * std / abs(mean):.3g} %"))
+        rows.append((f"Turbulence intensity Ti of {_col_name(col)}", f"{100 * std / abs(mean):.3g} %"))
     else:
-        rows.append((f"Turbulence intensity Ti of {col}", "undefined: mean close to zero"))
+        rows.append((f"Turbulence intensity Ti of {_col_name(col)}", "undefined: mean close to zero"))
     comps = _components(df)
     if df.attrs.get('kind') == 'vector' and len(comps) >= 3:
         v = df[comps[:3]].to_numpy(dtype=np.float64)
@@ -2289,7 +2302,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
     df = lines[key]
     if st.session_state.get("pdf_col") not in list(df.columns):
         st.session_state["pdf_col"] = df.columns[0]
-    col = c2.selectbox("Variable", list(df.columns), key="pdf_col")
+    col = c2.selectbox("Variable", list(df.columns), key="pdf_col", format_func=_col_name)
     quantity = c3.selectbox("Quantity", ["Values", "Increments"], key="pdf_quantity",
                             help="Increments δx(τ) = x(t + τ) − x(t). Their PDFs grow heavy tails at small τ "
                                  "in intermittent turbulence.")
@@ -2300,10 +2313,10 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
         lag = st.slider("Lag τ (samples)", 1, max(2, min(len(raw) // 10, 5000)), 1, key="pdf_lag")
         st.caption(f"τ = {lag * dt:.4g} s")
         x = raw[lag:] - raw[:-lag]
-        name = f"δ{col}(τ)"
+        name = f"δ{_col_name(col)}(τ)"
     else:
         x = raw
-        name = str(col)
+        name = _col_name(col)
     finite = x[np.isfinite(x)]
     if len(finite) < 10:
         st.error("Too few valid samples")
@@ -2398,7 +2411,7 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
     if st.session_state.get("sf_col") not in opts:
         st.session_state["sf_col"] = opts[0]
     col = c2.selectbox("Variable", opts, key="sf_col",
-                       format_func=lambda v: "Vector (all components)" if v == "Vector" else str(v))
+                       format_func=lambda v: "Vector (all components)" if v == "Vector" else _col_name(v))
     dt = _cadence(df)
     n = len(df)
     max_s = c3.number_input("Largest Lag [s]", min_value=float(f"{10 * dt:.3g}"),
@@ -2547,16 +2560,17 @@ and PVI > 8 of the most intense ones. Each value is placed at the centre of its 
     st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
 
     flat = structure_functions(vals, np.array([int(lag)]), orders=(2,))['K'][0]
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Maximum PVI", f"{np.nanmax(pvi):.2f}")
-    m2.metric(f"Events Above θ = {threshold:g}", f"{n_events:,}",
-              help="Separate runs of consecutive samples above the threshold")
-    m3.metric("Time Above θ", f"{100 * np.mean(pvi > threshold):.2f} %",
-              help="For Gaussian (non-intermittent) vector increments, PVI² follows χ²₃/3, so PVI > 3 would occur in "
-                   "only about 0.0006 % of samples")
-    m4.metric("Increment Flatness K(τ)", f"{flat:.2f}",
-              help="⟨ΔB_i⁴⟩/⟨ΔB_i²⟩², averaged over components. Gaussian: 3")
-    st.caption(f"τ = {lag} samples = {lag * dt:.4g} s, RMS increment {rms:.3g} {unit}, "
+    c1, c2 = st.columns(2, gap="large")
+    c1.markdown(_table_html([
+        ("Maximum PVI", f"{np.nanmax(pvi):.2f}"),
+        (f"Events above θ = {threshold:g}", f"{n_events:,}"),
+        (f"Time above θ = {threshold:g}", f"{100 * np.mean(pvi > threshold):.2f} %"),
+        ("Increment flatness K(τ)", f"{flat:.2f}"),
+        ("RMS increment", f"{rms:.3g} {unit}"),
+        ("Lag τ", f"{lag} sample{'s' if lag != 1 else ''}, {lag * dt:.4g} s")]), unsafe_allow_html=True)
+    c2.caption("An event is a run of consecutive samples above the threshold. For Gaussian vector increments "
+               "PVI² follows χ²₃/3, so PVI > 3 would occur in only about 0.0006 % of samples. "
+               "K(τ) = ⟨ΔB_i⁴⟩ / ⟨ΔB_i²⟩², averaged over the components, is 3 for Gaussian increments. "
                f"{_dataset_line(key, df, info)}")
     if events:
         st.markdown("#### Strongest Events")

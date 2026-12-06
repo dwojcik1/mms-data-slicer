@@ -97,3 +97,28 @@ def formation_svg() -> str:
   <text x="180" y="196" fill="{MUTED}" font-size="10" text-anchor="middle">spacing down to about 7 km, up to hundreds of km</text>
   <text x="180" y="210" fill="{MUTED}" font-size="10" text-anchor="middle">four points resolve gradients: currents, curl and divergence of B</text>
 </svg>"""
+
+
+def logo_svg(size: int = 64) -> str:
+    """App mark: the four-spacecraft tetrahedron around a turbulent eddy.
+
+    The same formation as the favicon, seen from above, with an Archimedean spiral
+    centred on the inner spacecraft and drawn over the edges. Cobalt edges and nodes,
+    the eddy in the light tint.
+    """
+    cobalt, page = "#3566d6", "#141415"
+    top, left, right, inner = (32, 6), (7, 54), (57, 54), (32, 38)
+    th = np.linspace(0, 2 * np.pi * 2.25, 200)
+    r = 4.2 + 9.6 * th / th[-1]
+    xs, ys = inner[0] + r * np.cos(th + 0.6), inner[1] + r * np.sin(th + 0.6)
+    spiral = "M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in zip(xs, ys))
+    edges = [(top, left), (left, right), (right, top), (inner, top), (inner, left), (inner, right)]
+    lines = "".join(f'<line x1="{a[0]}" y1="{a[1]}" x2="{b[0]}" y2="{b[1]}"/>' for a, b in edges)
+    outer = "".join(f'<circle cx="{x}" cy="{y}" r="5"/>' for x, y in (top, left, right))
+    return (f'<svg viewBox="0 0 64 64" width="{size}" height="{size}" role="img" '
+            f'aria-label="MMS Turbulence Lab" class="app-logo">'
+            f'<g stroke="{cobalt}" stroke-width="2.2" stroke-linecap="round">{lines}</g>'
+            f'<path d="{spiral}" fill="none" stroke="{page}" stroke-width="4.2" stroke-linecap="round"/>'
+            f'<path d="{spiral}" fill="none" stroke="{ACCENT}" stroke-width="1.7" stroke-linecap="round"/>'
+            f'<g fill="{cobalt}" stroke="{page}" stroke-width="2">{outer}'
+            f'<circle cx="{inner[0]}" cy="{inner[1]}" r="3.6"/></g></svg>')
