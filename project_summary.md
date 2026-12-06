@@ -79,8 +79,9 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
   - Inside or outside each surface is decided in the position's own direction from the Earth, with both surfaces taken as rotationally symmetric about the X axis.
   - Distances are the shortest ones to each surface.
   - Within 1 R_E of the magnetopause or 1.5 R_E of the bow shock, the label adds "near the boundary", about the scatter of the models.
+- **Boundary plot:** both model surfaces in the X GSE, ±√(Y² + Z²) plane, with the spacecraft orbit 7 h either side of the interval and the Earth to scale, day side towards the Sun.
 - **|B| / |B_IMF|:** when FGM is loaded, this ratio is shown as an independent check. It is about 1 in the solar wind and 2 to 4 in the magnetosheath.
-- **Model field:** IGRF plus T96 (Tsyganenko 1995; Tsyganenko and Stern 1996), computed with the `geopack` package at the MEC positions.
+- **Model field:** IGRF plus T96 (Tsyganenko 1995; Tsyganenko and Stern 1996), computed with the `geopack` package at the MEC positions. The IGRF-14 coefficients ship in `assets/igrf`, so the model needs no download and runs on a read-only install.
   - Driven by OMNI P_dyn, B_y, B_z and SYM-H in place of Dst.
   - Compared with 30-s means of FGM in GSE or GSM.
   - The app warns outside the T96 fitting range, and when the spacecraft is not inside the magnetopause.

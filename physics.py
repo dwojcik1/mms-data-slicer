@@ -1381,6 +1381,46 @@ def classify_region(pos_gse: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, 
             'r': r_gsm}
 
 
+_IGRF_DIR = __import__('os').path.join(__import__('os').path.dirname(__file__), 'assets', 'igrf')
+
+
+def _geopack():
+    """The geopack and t96 modules, with IGRF-14 read from assets/igrf.
+
+    On import, geopack creates a folder inside its own installed package and downloads the IGRF
+    coefficients from NOAA. Both fail on a read-only host (Streamlit Cloud), so its module is
+    loaded here from source with the bundled coefficients and without the download.
+    """
+    import sys
+    import types
+    key = 'geopack.geopack'
+    mod = sys.modules.get(key)
+    if mod is not None and getattr(mod, '_IGRF_DIR', None) == _IGRF_DIR:
+        from geopack import t96
+        return mod, t96
+    import importlib.util
+    import geopack as pkg
+    from geopack import t96
+    spec = importlib.util.find_spec(key)
+    src = open(spec.origin, encoding='utf-8').read()
+    edits = {"local_dir = os.path.join(os.path.dirname(__file__), 'igrf_coeffs')": "local_dir = _IGRF_DIR",
+             "    update_igrf(local_dir)\n": "    pass\n"}
+    for old, new in edits.items():
+        if src.count(old) != 1:
+            raise ImportError("unexpected geopack version: cannot point it at the bundled IGRF coefficients")
+        src = src.replace(old, new)
+    mod = types.ModuleType(key)
+    mod.__file__, mod.__package__, mod._IGRF_DIR = spec.origin, 'geopack', _IGRF_DIR
+    sys.modules[key] = mod
+    try:
+        exec(compile(src, spec.origin, 'exec'), mod.__dict__)
+    except Exception:
+        sys.modules.pop(key, None)
+        raise
+    pkg.geopack = mod
+    return mod, t96
+
+
 T96_VALID = {'Pdyn': (0.5, 10.0), 'SYM_H': (-100.0, 20.0), 'By_GSM': (-10.0, 10.0), 'Bz_GSM': (-10.0, 10.0)}
 
 
@@ -1393,8 +1433,8 @@ def tsyganenko_t96(times: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, dst
     IGRF alone. Returns GSM and GSE components and the dipole tilt (deg). T96 is fitted
     for Pdyn 0.5 to 10 nPa, Dst −100 to +20 nT and |By|, |Bz| ≤ 10 nT.
     """
-    from geopack import geopack, t96
-    t_unix = np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
+    geopack, t96 = _geopack()
+    t_unix =np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
     n = len(t_unix)
     b_gsm = np.full((n, 3), np.nan)
     b_gse = np.full((n, 3), np.nan)

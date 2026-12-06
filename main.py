@@ -1511,6 +1511,9 @@ def _parse_freqs(text: str):
 # Solar wind and region
 # ============================================================================
 
+ORBIT_PAD_H = 7  # hours of orbit shown either side of the interval
+
+
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=8)
 def _context_inputs(probe: str, trange: tuple):
     """OMNI around the interval and MEC positions (GSE, GSM) of one spacecraft."""
@@ -1520,7 +1523,7 @@ def _context_inputs(probe: str, trange: tuple):
     t0, t1 = datetime.strptime(trange[0], fmt), datetime.strptime(trange[1], fmt)
     pad = max(timedelta(hours=2), (t1 - t0))
     omni = load_omni(t0 - pad, t1 + pad)
-    wide = [(t0 - timedelta(hours=3)).strftime(fmt), (t1 + timedelta(hours=3)).strftime(fmt)]
+    wide = [(t0 - timedelta(hours=ORBIT_PAD_H)).strftime(fmt), (t1 + timedelta(hours=ORBIT_PAD_H)).strftime(fmt)]
     pos = {}
     for c in ('gse', 'gsm'):
         df = load_products(resolve('mec', probe, 'srvy', 'epht89q', 'Position', '', c), wide)['MEC']
@@ -1568,8 +1571,9 @@ def _region_result(probe, trange):
 
 def region_label(info) -> str:
     """Short region label of the loaded interval if already computed this session, else ''."""
-    probe, trange = _plasma_probe(info), info.get('trange')
-    res = st.session_state.get('region_cache', {}).get((probe, tuple(trange or ())))
+    probe, trange = _plasma_probe(info), tuple(info.get('trange') or ())
+    cache = st.session_state.get('region_cache', {})
+    res = cache.get((probe, trange)) or next((v for (p, t), v in cache.items() if t == trange), None)
     if not res:
         return ''
     reg = pd_mode(res['region'])
@@ -1605,6 +1609,7 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
         except Exception as e:
             st.error(f"Could not determine the region: {e}")
             return
+        st.rerun()  # the sidebar was drawn before this page: redraw it with the region
     res = cache[key]
     up, times = res['up'], res['times']
     if res.get('nominal'):
@@ -1623,35 +1628,42 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
     d_mp, d_bs = float(np.nanmedian(res['d_mp'])), float(np.nanmedian(res['d_bs']))
     mixed = ", ".join(f"{r} {100 * c / counts.sum():.0f} %" for r, c in zip(regions, counts)) \
         if len(regions) > 1 else ''
-    color = _REGION_COLORS.get(main_reg, '#888')
-    c1, c2 = st.columns([1, 2])
+    r_e = "R<sub>E</sub>"
+    rows = [("Region", f"<span class='word'><b>{main_reg}</b></span>")]
+    if near:
+        rows.append(("Boundary", f"<span class='word'>Near the {near}</span>"))
+    if mixed:
+        rows.append(("Time in each region", f"<span class='word'>{mixed}</span>"))
+    rows += [("Position GSE", f"X {np.nanmedian(pos[:, 0]):.1f}, Y {np.nanmedian(pos[:, 1]):.1f}, "
+                              f"Z {np.nanmedian(pos[:, 2]):.1f} {r_e}"),
+             ("Distance, local time", f"{r_med:.1f} {r_e}, {mlt:.1f} h MLT"),
+             ("Magnetopause", f"{abs(d_mp):.1f} {r_e} {'outside' if d_mp > 0 else 'inside'}")]
+    if np.isfinite(d_bs):
+        rows.append(("Bow shock", f"{abs(d_bs):.1f} {r_e} {'upstream' if d_bs > 0 else 'downstream'}"))
+    fgm = next((df for k, df in datasets.items() if df.attrs.get('instrument') == 'FGM'
+                and str(df.attrs.get('probe', probe)) == probe and 'Bt' in df), None)
+    b_imf = float(np.nanmedian(up['B'])) if 'B' in up else np.nan
+    if fgm is not None and np.isfinite(b_imf) and b_imf > 0:
+        rows.append(("|B| / |B<sub>IMF</sub>|", f"{np.nanmedian(fgm['Bt']) / b_imf:.2g}"))
+    c1, c2 = st.columns(2, gap="large")
     with c1:
-        st.markdown(f"<div class='sb-card' style='border-left:4px solid {color}'>"
-                    f"<div style='font-size:0.8rem;opacity:.7'>MMS{probe}, model region</div>"
-                    f"<div style='font-size:1.6rem;font-weight:600'>{main_reg}</div>"
-                    f"<div>{'Near the ' + near + ', within the model scatter' if near else ''}</div>"
-                    f"<div style='opacity:.7'>{mixed}</div></div>", unsafe_allow_html=True)
+        st.markdown(f"#### MMS{probe} Position")
+        st.markdown(_table_html(rows), unsafe_allow_html=True)
+        st.caption("Region from the model boundaries below. Near means within the model scatter of a "
+                   "boundary, 1 R_E for the magnetopause and 1.5 R_E for the bow shock. Distances are the "
+                   "shortest ones to the model surfaces. |B| / |B_IMF| is about 1 in the solar wind and grows "
+                   "to 2 to 4 across the bow shock, more in the pile-up region at the magnetopause.")
     with c2:
-        r_e = "R<sub>E</sub>"
-        rows = [("Position (GSE)", f"X {np.nanmedian(pos[:, 0]):.1f}, Y {np.nanmedian(pos[:, 1]):.1f}, "
-                                   f"Z {np.nanmedian(pos[:, 2]):.1f} {r_e}"),
-                ("Distance, local time", f"{r_med:.1f} {r_e}, {mlt:.1f} h MLT"),
-                ("Magnetopause", f"{abs(d_mp):.1f} {r_e} {'outside' if d_mp > 0 else 'inside'}")]
-        if np.isfinite(d_bs):
-            rows.append(("Bow shock", f"{abs(d_bs):.1f} {r_e} {'upstream' if d_bs > 0 else 'downstream'}"))
-        fgm = next((df for k, df in datasets.items() if df.attrs.get('instrument') == 'FGM'
-                    and str(df.attrs.get('probe', probe)) == probe and 'Bt' in df), None)
-        b_imf = float(np.nanmedian(up['B']))
-        if fgm is not None and np.isfinite(b_imf) and b_imf > 0:
-            rows.append(("|B| / |B<sub>IMF</sub>|", f"{np.nanmedian(fgm['Bt']) / b_imf:.2g}"))
-        st.markdown("<table class='lab-stats'>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows)
-                    + "</table>", unsafe_allow_html=True)
-        st.caption("Distances are the shortest ones to the model surfaces. |B| / |B_IMF| is about 1 in the "
-                   "solar wind and grows to 2 to 4 across the bow shock, more in the pile-up region at the "
-                   "magnetopause.")
+        st.markdown("#### Upstream Solar Wind (OMNI)")
+        if res.get('nominal'):
+            st.caption("No OMNI data for this interval yet.")
+        else:
+            st.markdown(_table_html(_omni_rows(res, up)), unsafe_allow_html=True)
+            st.caption("Medians over the interval of 1-min OMNI data, time-shifted to the bow shock nose "
+                       "(King and Papitashvili 2005). The cone angle is between the IMF and the Sun-Earth "
+                       "line; below about 45° the subsolar shock is quasi-parallel and a foreshock forms "
+                       "upstream of it.")
 
-    if not res.get('nominal'):
-        _render_omni(res, up, trange)
     t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
 
     # --- Position against the boundaries ----------------------------------------
@@ -1672,16 +1684,17 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
                              line=dict(color=_REGION_COLORS['Solar wind'], width=2)))
     track = res['gse']
     rho = np.sign(track['Y'].where(track['Y'] != 0, 1)) * np.hypot(track['Y'], track['Z'])
-    fig.add_trace(go.Scatter(x=track['X'], y=rho, mode='lines', name=f'MMS{probe} orbit, ±3 h',
+    fig.add_trace(go.Scatter(x=track['X'], y=rho, mode='lines', name=f'MMS{probe} orbit, ±{ORBIT_PAD_H} h',
                              line=dict(color='#444', width=2)))
     sel = (track.index >= t0) & (track.index <= t1)
     xs = track['X'][sel] if sel.any() else track['X'].reindex(times)
     ys = rho[sel] if sel.any() else rho.reindex(times)
     fig.add_trace(go.Scatter(x=xs, y=ys, mode='lines+markers', name='Loaded interval',
                              line=dict(color='#d62728', width=3), marker=dict(size=7, color='#d62728')))
-    ang = np.linspace(0, 2 * np.pi, 80)
-    fig.add_trace(go.Scatter(x=np.cos(ang), y=np.sin(ang), fill='toself', mode='lines', name='Earth',
-                             line=dict(color='black', width=1), fillcolor='#cfd8e3', showlegend=False))
+    earth = _earth_image()
+    if earth:  # drawn to scale, 1 R_E radius, day side towards the Sun (+X, left)
+        fig.add_layout_image(source=earth, xref='x', yref='y', x=0, y=0, sizex=2, sizey=2,
+                             xanchor='center', yanchor='middle', sizing='stretch', layer='above')
     x_hi = max(nose + 5, float(np.nanmax(track['X'])) + 4)
     x_lo = min(-25.0, float(np.nanmin(track['X'])) - 4)
     y_lim = max(25.0, float(np.nanmax(np.abs(rho))) + 4)
@@ -1711,34 +1724,64 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
         st.caption("Shortest distance to each model surface; positive outside the magnetopause, or upstream "
                    "of the bow shock.")
 
+    if not res.get('nominal'):
+        _render_omni(res, up, trange)
+
     # --- Tsyganenko model field -------------------------------------------------
     if not res.get('nominal'):
         st.markdown("#### Model Magnetic Field (IGRF and Tsyganenko T96)")
         _render_t96(datasets, res, probe, up)
 
 
+@st.cache_resource(show_spinner=False)
+def _earth_image() -> str:
+    """assets/earth.png mirrored so the day side faces left (+X on a reversed axis), as a data URI."""
+    import base64
+    import io
+    from pathlib import Path
+    from PIL import Image, ImageOps
+    path = Path(__file__).parent / 'assets' / 'earth.png'
+    if not path.exists():
+        return ''
+    im = ImageOps.mirror(Image.open(path).convert('RGBA')).resize((160, 160), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format='PNG', optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _table_html(rows) -> str:
+    return ("<table class='lab-stats'>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows)
+            + "</table>")
+
+
+def _omni_rows(res, up):
+    """Interval medians of the upstream solar wind, as (label, value with unit) rows."""
+    med = up.median(numeric_only=True)
+
+    def f(key, fmt, unit=''):
+        v = med.get(key, np.nan)
+        return (format(v, fmt) + (f" {unit}" if unit else '')) if np.isfinite(v) else "n/a"
+    cone = np.degrees(np.arccos(np.clip(abs(med.get('Bx', np.nan)) / med.get('B', np.nan), 0, 1)))
+    nose = float(np.nanmedian(res['nose']))
+    return [("|B|", f('B', '.1f', 'nT')),
+            ("B<sub>y</sub>, B<sub>z</sub> GSM", f"{f('By_GSM', '.1f')}, {f('Bz_GSM', '.1f', 'nT')}"),
+            ("Cone angle", f"{cone:.0f}°" if np.isfinite(cone) else "n/a"),
+            ("Speed", f('V', '.0f', 'km/s')),
+            ("Density", f('n', '.1f', 'cm<sup>−3</sup>')),
+            ("Dynamic pressure", f('Pdyn', '.2f', 'nPa')),
+            ("Proton β", f('beta', '.2g')),
+            ("Alfvén, magnetosonic Mach", f"{f('M_A', '.1f')}, {f('M_ms', '.1f')}"),
+            ("SYM-H", f('SYM_H', '.0f', 'nT')),
+            ("Bow shock nose", f"{nose:.1f} R<sub>E</sub>" if np.isfinite(nose) else "n/a")]
+
+
 def _render_omni(res, up, trange):
-    """Upstream solar wind: medians over the interval and the OMNI time series around it."""
+    """OMNI time series around the interval."""
     import pandas as pd
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
     from plots import lab_style, PLOTLY_CONFIG
-    st.markdown("#### Upstream Solar Wind (OMNI)")
-    med = up.median(numeric_only=True)
-    cone = np.degrees(np.arccos(np.clip(np.abs(med.get('Bx', np.nan)) / med.get('B', np.nan), 0, 1)))
-    vals = [("|B| [nT]", f"{med['B']:.1f}"), ("B_z GSM [nT]", f"{med['Bz_GSM']:.1f}"),
-            ("B_y GSM [nT]", f"{med['By_GSM']:.1f}"), ("Cone Angle", f"{cone:.0f}°"),
-            ("Speed [km/s]", f"{med['V']:.0f}"), ("Density [cm⁻³]", f"{med['n']:.1f}"),
-            ("P_dyn [nPa]", f"{med['Pdyn']:.2f}"), ("Proton β", f"{med['beta']:.2g}"),
-            ("Alfvén Mach", f"{med['M_A']:.1f}"), ("Magnetosonic Mach", f"{med['M_ms']:.1f}"),
-            ("SYM-H [nT]", f"{med['SYM_H']:.0f}"), ("Shock Nose [R_E]", f"{np.nanmedian(res['nose']):.1f}")]
-    cols = st.columns(4)
-    for i, (a, b) in enumerate(vals):
-        cols[i % 4].metric(a, b.replace("nan", "n/a"))
-    st.caption("Medians over the interval of 1-min OMNI data, already time-shifted to the bow shock nose "
-               "(King and Papitashvili 2005). Cone angle: between the IMF and the Sun-Earth line; below "
-               "about 45° the subsolar shock is quasi-parallel and a foreshock forms upstream of it.")
-
+    st.markdown("#### Solar Wind Around the Interval")
     o = res['omni']
     t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
     panels = [("B [nT]", [('B', '|B|', 'black'), ('Bz_GSM', 'B<sub>z</sub> GSM', '#d62728'),

@@ -467,6 +467,7 @@ def _get_cached_css() -> str:
         background: transparent !important;
     }}
     table.lab-stats tr:first-child td {{ border-top: none !important; }}
+    table.lab-stats td span.word {{ font-family: "Source Sans", "Source Sans Pro", sans-serif; }}
     table.lab-stats td:last-child {{
         text-align: right;
         font-family: {MONO};
