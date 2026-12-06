@@ -347,11 +347,23 @@ def _request_summary(req: dict) -> tuple:
     return products, sc, when
 
 
+@st.cache_resource(show_spinner=False)
+def _logo_uri() -> str:
+    """assets/logo.png (transparent background) as a data URI, or '' if missing."""
+    import base64
+    from pathlib import Path
+    path = Path(__file__).parent / 'assets' / 'logo.png'
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode() if path.exists() else ''
+
+
 def render_data_loader():
     """Main page: what the app does, then the data form."""
-    from mission_svg import logo_svg
-    st.markdown(f"<div class='app-logo-wrap'>{logo_svg()}</div>", unsafe_allow_html=True)
-    st.markdown("## MMS Turbulence Lab")
+    logo = _logo_uri()
+    if logo:  # the logo carries the name, so it stands in for the page heading
+        st.markdown(f"<h1 class='app-logo-wrap'><img src='{logo}' alt='MMS Turbulence Laboratory' "
+                    f"width='380'></h1>", unsafe_allow_html=True)
+    else:
+        st.markdown("## MMS Turbulence Lab")
     st.markdown(f"<p class='lede'>{APP_LEDE}</p>", unsafe_allow_html=True)
 
     req = st.session_state.get('request')
@@ -1524,7 +1536,7 @@ def _parse_freqs(text: str):
 # Solar wind and region
 # ============================================================================
 
-ORBIT_PAD_H = 12  # hours of orbit shown either side of the interval
+ORBIT_PAD_H = 16  # hours of orbit shown either side of the interval
 
 
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=8)

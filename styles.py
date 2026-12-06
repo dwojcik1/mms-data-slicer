@@ -467,7 +467,8 @@ def _get_cached_css() -> str:
         background: transparent !important;
     }}
     table.lab-stats tr:first-child td {{ border-top: none !important; }}
-    .app-logo-wrap {{ line-height: 0; margin: 0 0 4px 0; }}
+    .app-logo-wrap {{ line-height: 0; margin: 0 0 16px 0 !important; padding: 0 !important; }}
+    .app-logo-wrap img {{ max-width: 100%; height: auto; }}
     table.lab-stats td span.word {{ font-family: "Source Sans", "Source Sans Pro", sans-serif; }}
     table.lab-stats td:last-child {{
         text-align: right;
