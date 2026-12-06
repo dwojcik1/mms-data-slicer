@@ -79,4 +79,6 @@ Dariusz Wójcik, https://dwojcik1.github.io
 
 ## Acknowledgements
 
+I thank Dr. David G. Sibeck and Dr. John C. Dorelli for sponsoring my research at NASA Goddard Space Flight Center (GSFC).
+
 This work relies on the efforts of the whole MMS team, including instrument development, science operations and the Science Data Center at the University of Colorado. Mission overview: Burch et al. (2016), Space Sci. Rev., doi:10.1007/s11214-015-0164-9.
