@@ -1061,6 +1061,102 @@ def scaling_exponents(lags_s: np.ndarray, sf: Dict[str, np.ndarray], orders, tau
 
 
 # =============================================================================
+# ENERGY CASCADE RATE AND ANISOTROPY
+# =============================================================================
+
+_MU0 = 4e-7 * np.pi
+
+
+def alfven_units(b_nt: np.ndarray, n_cm3: float) -> np.ndarray:
+    """Magnetic field in velocity units, b = B / sqrt(mu0 rho), km/s, with rho = n m_p."""
+    return np.asarray(b_nt, dtype=np.float64) * 1e-9 / np.sqrt(_MU0 * n_cm3 * 1e6 * _MP) / 1e3
+
+
+def cascade_rate(v_kms: np.ndarray, b_kms: np.ndarray, lags: np.ndarray, dt: float,
+                 max_samples: int = 2_000_000) -> Dict[str, np.ndarray]:
+    """Energy cascade rate from the Politano and Pouquet (1998) third-order law.
+
+    With the Elsasser fields z± = v ± b (b in Alfvén units) the isotropic law for
+    homogeneous incompressible MHD turbulence reads
+        Y±(ℓ) = ⟨δz∓_ℓ |δz±|²⟩ = −(4/3) ε± ℓ,
+    δ the increment over the separation ℓ and δz_ℓ its component along ℓ. With Taylor's
+    hypothesis a time lag τ samples ℓ = −U τ along the mean flow U, so
+        ε± = 3 ⟨(δz∓ · Û) |δz±|²⟩ / (4 U τ),   ε = (ε+ + ε−)/2,
+    positive for a direct cascade (Sorriso-Valvo et al. 2007; MacBride et al. 2008;
+    Bandyopadhyay et al. 2018). ε is in J kg⁻¹ s⁻¹ (m² s⁻³).
+    The standard error of each mean counts one independent sample per lag length.
+    """
+    v = np.asarray(v_kms, dtype=np.float64)
+    b = np.asarray(b_kms, dtype=np.float64)
+    u0 = np.nanmean(v, axis=0)
+    speed = float(np.linalg.norm(u0))
+    e = u0 / speed
+    zp, zm = v + b, v - b
+    out = {k: np.full(len(lags), np.nan) for k in ('eps', 'eps_p', 'eps_m', 'err')}
+    out['count'] = np.zeros(len(lags), dtype=np.int64)
+    n = len(v)
+    for i, lag in enumerate(lags):
+        if lag >= n - 4:
+            break
+        dp, dm = zp[lag:] - zp[:-lag], zm[lag:] - zm[:-lag]
+        step = max(1, len(dp) // max_samples)
+        dp, dm = dp[::step], dm[::step]
+        ok = np.all(np.isfinite(dp), axis=1) & np.all(np.isfinite(dm), axis=1)
+        dp, dm = dp[ok], dm[ok]
+        if len(dp) < 20:
+            continue
+        yp = (dm @ e) * np.sum(dp * dp, axis=1)
+        ym = (dp @ e) * np.sum(dm * dm, axis=1)
+        scale = 3.0 / (4.0 * speed * lag * dt) * 1e6          # (km/s)³ / km → m² s⁻³
+        y = 0.5 * (yp + ym)
+        n_ind = max(2.0, len(y) * step / max(lag, 1))
+        out['eps_p'][i] = scale * yp.mean()
+        out['eps_m'][i] = scale * ym.mean()
+        out['eps'][i] = scale * y.mean()
+        out['err'][i] = scale * y.std() / np.sqrt(n_ind)
+        out['count'][i] = len(y)
+    out['speed'] = speed
+    return out
+
+
+def field_aligned(b: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Unit vectors (e_par, e_perp1, e_perp2) of the frame aligned with the mean field."""
+    b0 = np.nanmean(np.asarray(b, dtype=np.float64), axis=0)
+    e_par = b0 / np.linalg.norm(b0)
+    ref = np.array([1.0, 0.0, 0.0]) if abs(e_par[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(e_par, ref)
+    e1 /= np.linalg.norm(e1)
+    return e_par, e1, np.cross(e_par, e1)
+
+
+def variance_anisotropy(b: np.ndarray) -> Dict[str, float]:
+    """Variance anisotropy and compressibility of the fluctuations about the mean field.
+
+    A = (σ²⊥1 + σ²⊥2)/σ²∥ in the mean-field frame (≫ 1: transverse, Alfvénic
+    fluctuations; 2 for isotropy). C∥ = σ²(|B|)/Σσ²(B_i), the magnetic
+    compressibility. δB/B0 = sqrt(Σσ²(B_i))/|⟨B⟩|.
+    """
+    v = np.asarray(b, dtype=np.float64)
+    v = v[np.all(np.isfinite(v), axis=1)]
+    e_par, e1, e2 = field_aligned(v)
+    var_par = float(np.var(v @ e_par))
+    var_perp = float(np.var(v @ e1) + np.var(v @ e2))
+    total = float(np.sum(np.var(v, axis=0)))
+    b0 = float(np.linalg.norm(v.mean(axis=0)))
+    return {'A': var_perp / var_par if var_par > 0 else float('nan'),
+            'C': float(np.var(np.linalg.norm(v, axis=1))) / total if total > 0 else float('nan'),
+            'dB_B0': np.sqrt(total) / b0 if b0 > 0 else float('nan'),
+            'B0': b0, 'var_par': var_par, 'var_perp': var_perp, 'e_par': e_par}
+
+
+def angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    """Acute angle between two directions, degrees (0 to 90): θ_BV does not depend on the sign of B."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    c = abs(float(a @ b)) / (np.linalg.norm(a) * np.linalg.norm(b))
+    return float(np.degrees(np.arccos(min(1.0, c))))
+
+
+# =============================================================================
 # CONTINUOUS WAVELET TRANSFORM (MORLET)
 # =============================================================================
 

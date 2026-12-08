@@ -1,6 +1,6 @@
 # MMS Turbulence Lab
 
-Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, the upstream solar wind and the region of the interval, plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis and PVI.
+Load field and particle data from NASA's Magnetospheric Multiscale (MMS) mission on one or all four spacecraft and study them in the browser: event overviews, the upstream solar wind and the region of the interval, plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis, the energy cascade rate and PVI.
 
 Live app: https://mms-turbulence-lab.streamlit.app
 
@@ -29,16 +29,17 @@ Live app: https://mms-turbulence-lab.streamlit.app
 
 **Spectra**
 
-- **Power spectral density** (Welch) of any variable or of the trace of a vector, split into non-overlapping power-law ranges found automatically (piecewise fit, number of ranges by the Bayesian information criterion), set by hand, or found from a target index. Ranges are named (energy-containing, inertial, ion transition, sub-ion, sub-electron) from where they sit against the correlation frequency and the Taylor-shifted ion and electron scales, which can be marked on the spectrum; the slope only confirms the name.
+- **Power spectral density** (Welch) of any variable or of the trace of a vector, split into non-overlapping power-law ranges found automatically (piecewise fit, number of ranges by the Bayesian information criterion), set by hand, or found from a target index. Ranges are named (energy-containing, inertial, ion transition, sub-ion, sub-electron) from where they sit against the correlation frequency and the Taylor-shifted ion and electron scales, which can be marked on the spectrum; the slope only confirms the name. Below the spectrum: variance anisotropy, magnetic compressibility and θ_BV, the angle between the mean field and the flow that sets which spectrum (k⊥ or k∥) the spacecraft samples, with an optional anisotropy spectrum P⊥/P∥.
 - **Wavelet spectrogram** (Morlet) of B, E or V, scaled to PSD units, with the cone of influence and the ion gyro, lower hybrid and electron gyro frequencies.
 
 **Statistics**
 
 - **PDFs** of values or increments with histograms, kernel density estimates (six kernels, adjustable bandwidth) and a Gaussian reference; moments with uncertainties from the number of independent samples, percentiles, robust spread, correlation time and the turbulence intensity of Fuchs et al. (2022).
 - **Structure functions** S_p(τ) up to order 6, **scale-dependent kurtosis** and scaling exponents ζ_p, with extended self-similarity and the K41 and She–Lévêque predictions.
+- **Energy cascade rate** from the Politano–Pouquet third-order law, using the FPI ion moments and FGM field: ε, ε⁺ and ε⁻ against lag with the inertial range marked, averaged over a chosen range.
 - **Partial variance of increments (PVI)** at any lag, averaged over the interval or a moving window, with the strongest events listed.
 
-**Export** to CSV or text, or the original CDF files. **Orbit plots** of the four spacecraft in GSE, GSM, SM or GEO.
+**Export** data to CSV or text, or the original CDF files. **Figures** export as PDF or SVG at single (88 mm) or double (180 mm) column width with a fixed font size, each with a methods paragraph listing the parameters used. **Shareable links:** the address holds the spacecraft, products, interval and page, so a copied link or a reload reopens the same view. **Orbit plots** of the four spacecraft in GSE, GSM, SM or GEO.
 
 ## Run locally
 
@@ -68,7 +69,8 @@ Python 3.14 needs numpy 2.3 or newer (pinned in `requirements.txt`).
 | `main.py` | Streamlit app: data form, analysis pages, export |
 | `catalog.py` | Instruments, data rates, datatypes, variables and units |
 | `downloader.py` | SDC and CDAWeb download, OMNI solar wind, CDF reading, disk cache, data availability |
-| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, PVI, plasma parameters, formation, magnetopause and bow shock models, region, Tsyganenko field |
+| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, cascade rate, anisotropy, PVI, plasma parameters, formation, magnetopause and bow shock models, region, Tsyganenko field |
+| `export.py` | Journal-width PDF and SVG figures, redrawn with Matplotlib |
 | `plots.py` | Plotly figures, spectrograms, orbit plots |
 | `styles.py` | Theme |
 | `mission_svg.py` | Diagrams in the mission dialog |

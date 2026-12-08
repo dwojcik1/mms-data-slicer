@@ -101,6 +101,39 @@ def _subsample_minmax(df, target_pts: int):
     return df.iloc[idx]
 
 
+def _show(fig, key: str, methods: str = "", config=None):
+    """Draw a figure with an export menu below it: PDF or SVG at a journal column width, plus
+    a methods paragraph. Files are drawn only when a download button is pressed."""
+    from plots import PLOTLY_CONFIG
+    st.plotly_chart(fig, width="stretch", config=config or PLOTLY_CONFIG)
+    with st.popover("Export Figure", width="content"):
+        from export import WIDTHS_MM, default_height_mm, figure_bytes
+        c1, c2, c3 = st.columns([2, 1, 1])
+        col = c1.segmented_control("Width", list(WIDTHS_MM), default="Single column", key=f"exw_{key}") \
+            or "Single column"
+        w = WIDTHS_MM[col]
+        h = c2.number_input("Height [mm]", 30, 240, int(default_height_mm(fig, w)), key=f"exh_{key}_{col}")
+        pt = c3.selectbox("Font [pt]", [7, 8, 9, 10], index=1, key=f"exf_{key}")
+        st.caption(f"{w:g} × {h} mm, {pt} pt sans-serif, no title (it belongs in the caption). "
+                   "Lines and points are vectors; colour maps are embedded at 300 dpi.")
+        d1, d2 = st.columns(2)
+        d1.download_button("PDF", data=lambda: figure_bytes(fig, 'pdf', w, h, pt), file_name=f"{key}.pdf",
+                           mime="application/pdf", on_click="ignore", key=f"expdf_{key}", width="stretch")
+        d2.download_button("SVG", data=lambda: figure_bytes(fig, 'svg', w, h, pt), file_name=f"{key}.svg",
+                           mime="image/svg+xml", on_click="ignore", key=f"exsvg_{key}", width="stretch")
+        if methods:
+            st.markdown("**Methods**")
+            st.code(methods, language=None, wrap_lines=True)
+
+
+def _period(df) -> str:
+    """'between 13:05:30 and 13:08:00 UT on 16 October 2015' for a dataset's span."""
+    a, b = df.index[0], df.index[-1]
+    if a.date() == b.date():
+        return f"between {a:%H:%M:%S} and {b:%H:%M:%S} UT on {a.day} {a:%B %Y}"
+    return f"between {a:%d %B %Y %H:%M} and {b:%d %B %Y %H:%M} UT"
+
+
 # ============================================================================
 # Mission Info Dialog
 # ============================================================================
@@ -303,7 +336,81 @@ PAGES = {}
 
 
 def _go(page: str):
-    st.switch_page(PAGES[page])
+    st.switch_page(PAGES[page], query_params=_share_params() or None)
+
+
+# Shareable links: the request lives in the address, so a link (or a reload) reopens the same
+# products, spacecraft, interval and page: ?sc=1&t0=...&t1=...&p=inst,rate,datatype,quantity,species,coord
+_SPEC_FIELDS = ('inst', 'rate', 'datatype', 'quantity', 'species', 'coord')
+_LINK_FMT = '%Y-%m-%dT%H:%M:%S'
+
+
+def _share_params() -> dict:
+    req = st.session_state.get('request')
+    if not st.session_state.get('data_loaded') or not req or not req.get('specs'):
+        return {}
+    return {'sc': req['probe'], 't0': req['trange'][0].replace(' ', 'T'), 't1': req['trange'][1].replace(' ', 'T'),
+            'p': [",".join(str(sp.get(f) or '') for f in _SPEC_FIELDS) for sp in req['specs']]}
+
+
+def _request_from_link():
+    """The request in the address, or None. Raises ValueError for a malformed link."""
+    from datetime import datetime
+    qp = st.query_params
+    if not {'sc', 't0', 't1', 'p'} <= set(qp.keys()):
+        return None
+    probe = qp.get('sc')
+    if probe not in ('1', '2', '3', '4', 'all'):
+        raise ValueError(f"unknown spacecraft '{probe}'")
+    t0, t1 = (datetime.strptime(qp.get(k), _LINK_FMT) for k in ('t0', 't1'))
+    if not t0 < t1:
+        raise ValueError("the interval ends before it starts")
+    specs = []
+    for item in qp.get_all('p'):
+        parts = item.split(',')
+        if len(parts) != len(_SPEC_FIELDS):
+            raise ValueError(f"cannot read the product '{item}'")
+        spec = dict(zip(_SPEC_FIELDS, parts))
+        if spec['inst'] not in INSTRUMENTS or spec['rate'] not in INSTRUMENTS[spec['inst']].rates:
+            raise ValueError(f"unknown product '{item}'")
+        specs.append(spec)
+    fmt = '%Y-%m-%d %H:%M:%S'
+    return {'specs': specs, 'probe': probe, 'trange': [t0.strftime(fmt), t1.strftime(fmt)]}
+
+
+def _open_link():
+    """Load the request in the address once per session, when nothing is loaded yet."""
+    if st.session_state.get('data_loaded') or st.session_state.get('link_tried'):
+        return
+    st.session_state['link_tried'] = True
+    try:
+        req = _request_from_link()
+    except ValueError as e:
+        st.session_state['link_error'] = f"The link could not be read: {e}"
+        return
+    if not req:
+        return
+    with st.spinner("Loading the linked interval"):
+        _restore_request(req)
+    if st.session_state.get('request') != req:
+        st.session_state['link_error'] = ("Could not load the linked interval: "
+                                          + (st.session_state.pop('sidebar_error', '') or 'no data'))
+
+
+def _sync_link():
+    """Keep the address in step with the loaded request, so it can be copied and shared."""
+    want = _share_params()
+    if not want:
+        return
+    have = {k: (st.query_params.get_all(k) if k == 'p' else st.query_params.get(k)) for k in st.query_params.keys()}
+    if have != want:
+        st.query_params.from_dict(want)
+
+
+def _share_link() -> str:
+    from urllib.parse import urlencode
+    base = (st.context.url or '').split('?')[0]
+    return f"{base}?{urlencode(_share_params(), doseq=True)}"
 
 
 APP_LEDE = (
@@ -311,7 +418,7 @@ APP_LEDE = (
     "spacecraft and study them in one place: event overviews, the upstream solar wind and the region of "
     "the interval, plasma parameters, power and wavelet "
     "spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, "
-    "scale-dependent kurtosis and PVI. "
+    "scale-dependent kurtosis, the energy cascade rate and PVI. "
     "Data come straight from the MMS Science Data Center."
 )
 
@@ -1060,7 +1167,13 @@ def render_sidebar() -> int:
         if loaded:
             with c1.popover("Export", width="stretch"):
                 _render_export(data)
-        if (c2 if loaded else c1).button("Mission Info", width="stretch", help="About the MMS mission"):
+            if _share_params():
+                with c2.popover("Share Link", width="stretch"):
+                    st.caption("This link reopens the same products, spacecraft, interval and page. "
+                               "The address bar holds it too.")
+                    st.code(_share_link(), language=None, wrap_lines=True)
+            c1, c2 = st.columns(2)
+        if c1.button("Mission Info", width="stretch", help="About the MMS mission"):
             view_mission_modal()
         st.checkbox("Show Timing", key="perf_telemetry",
                     help="Show how long downloads and computations take")
@@ -1185,7 +1298,7 @@ def _render_stacked(datasets: dict, info: dict, subsample_pts: int):
     panels = [(_spectrogram_panel(k, df) if df.attrs.get('kind') == 'spectrogram'
                else _line_panel(k, df, budget)) for k, df in datasets.items()]
     fig = plot_stack(panels, title=_stack_title(datasets, info))
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    _show(fig, "time_series_stack", "Data: " + "; ".join(_data_sentence(k, df, info) for k, df in datasets.items()) + ".")
     st.caption("All panels share the time axis: zoom one and the others follow. "
                "Click a legend item to show or hide it; double-click to reset")
 
@@ -1217,7 +1330,7 @@ def _render_probe_overlay(datasets: dict, info: dict, subsample_pts: int):
                            'ytitle': f"{base.split()[0]} {col_name}{f' {coord}' if coord else ''}"
                                      + (f"<br>[{unit}]" if unit else "")})
     fig = plot_stack(panels, title=_stack_title(datasets, info))
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    _show(fig, "four_spacecraft", "Data: " + "; ".join(_data_sentence(k, df, info) for k, df in datasets.items()) + ".")
     st.caption("MMS1 black, MMS2 red, MMS3 green, MMS4 blue. Panels share the time axis; "
                "click a spacecraft in the legend to hide it on every panel")
     _render_formation(info)
@@ -1291,6 +1404,12 @@ def _dataset_line(key, df, info) -> str:
     return f"MMS{probe} {instr} {rate_txt}, level {level}, {cadence}, {len(df):,} samples"
 
 
+def _data_sentence(key, df, info) -> str:
+    """'MMS1 FGM burst, level L2, 128 samples/s, 19,201 samples (GSE), between ... UT on ...' for methods text."""
+    coord = (df.attrs.get('coord') or '').upper() if df.attrs.get('kind') == 'vector' else ''
+    return f"{_dataset_line(key, df, info)}{f' ({coord})' if coord else ''}, {_period(df)}"
+
+
 def _valid(datasets: dict) -> dict:
     import pandas as pd
     return {k: v for k, v in datasets.items() if isinstance(v, pd.DataFrame) and not v.empty}
@@ -1346,7 +1465,8 @@ def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
         plot_df = _subsampled(key, df, subsample_pts)
         fig = plot_time_series(plot_df, meta, title=title)
         fig = auto_legend(fig, width=1100)
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        _show(fig, f"time_series_{''.join(ch for ch in key if ch.isalnum())}",
+              f"Data: {_data_sentence(key, df, info)}.")
         st.caption(f"{_dataset_line(key, df, info)}" + (f", {coord}" if coord else "")
                    + f", {len(plot_df):,} points drawn (Plot Resolution in the sidebar)")
 
@@ -1376,6 +1496,8 @@ def _plasma_inputs(probe: str, trange: tuple):
         temp = {s_: float(np.nanmedian((t[s_]['T_par'] + 2 * t[s_]['T_perp']) / 3)) for s_ in ('DIS', 'DES')}
         return dict(b=b, n_i=float(np.nanmedian(n['DIS']['N'])), n_e=float(np.nanmedian(n['DES']['N'])),
                     t_i=temp['DIS'], t_e=temp['DES'], v=float(np.nanmedian(v['DIS']['Vt'])),
+                    v_vec=np.nanmean(v['DIS'][['Vx', 'Vy', 'Vz']].to_numpy(dtype=float), axis=0),
+                    b_vec=np.nanmean(fgm[['Bx', 'By', 'Bz']].to_numpy(dtype=float), axis=0),
                     source=f"FGM survey and FPI {'fast survey' if rate == 'fast' else 'burst'} moments")
     raise ValueError("no FPI moments for this interval (" + "; ".join(errors) + ")")
 
@@ -2008,11 +2130,12 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         scales = [(lbl, plasma[1][name][0]) for name, lbl in _SCALE_MARKS]
     if mark and f_corr and f_corr > f_lo_data:
         scales = [('1/2πτ<sub>c</sub>', f_corr)] + scales
+    if mark and plasma:
         mach = plasma[1]['Alfvén Mach number V/V_A'][0]
         if mach < 2:
             st.caption(f"V/V_A = {mach:.2g}: Taylor's hypothesis is unreliable, so the ρ and d markers "
                        "are rough guides only.")
-    elif mark and not plasma and _plasma_probe(info):
+    elif mark and _plasma_probe(info):
         st.caption("Plasma scales are not computed yet for this interval.")
         _compute_plasma_button(info, "pp_compute_psd", "Compute Plasma Parameters (Downloads FPI Moments)")
 
@@ -2021,7 +2144,17 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     title = _interval_title(probe, f"{df.attrs.get('instrument', key)} {_var_label(df, col)}", coord, df.index)
     units = _psd_unit(_unit_of(key, df))
     fig = psd_ranges_plot(f, p, units, fits, scales=scales, title=title, show_refs=refs)
-    st.plotly_chart(fig, width="stretch", config=PSD_CONFIG)
+    n_valid = int(np.isfinite(df[comps[0] if col == "Trace" else col].values).sum())
+    n_seg_m = max(1, int((n_valid - psd.nperseg) / (psd.nperseg / 2)) + 1) if n_valid > psd.nperseg else 1
+    methods = (f"The power spectral density of the {_var_label(df, col)} was computed from "
+               f"{_data_sentence(key, df, info)} with Welch's method: Hann window, {psd.nperseg:,}-sample segments "
+               f"overlapping by half, each linearly detrended, about {n_seg_m:,} segments averaged "
+               f"(sampling {psd.sampling_frequency:.4g} Hz, resolution {psd.sampling_frequency / psd.nperseg:.3g} Hz).")
+    if fits:
+        methods += (" Spectral indices were fitted by least squares in log–log space on the spectrum averaged in 20 "
+                    "logarithmic bins per decade, over " + "; ".join(
+                        f"{x['lo']:.3g}–{x['hi']:.3g} Hz (α = {x['alpha']:.2f} ± {x['err']:.2f})".replace('-', '−') for x in fits) + ".")
+    _show(fig, "psd", methods, PSD_CONFIG)
 
     if fits:
         rows = []
@@ -2061,6 +2194,89 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         f"resolution Δf = {psd.sampling_frequency / psd.nperseg:.3g} Hz, "
         f"{f_lo_data:.3g} to {f_hi_data:.3g} Hz</div>",
         unsafe_allow_html=True)
+    if df.attrs.get('label') == 'B' and len(comps) == 3:
+        _render_anisotropy(key, df, comps, info, plasma, psd, scales, probe, coord)
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=16)
+def _anisotropy(values: np.ndarray):
+    from physics import variance_anisotropy
+    return variance_anisotropy(values)
+
+
+def _render_anisotropy(key, df, comps, info, plasma, psd, scales, probe, coord):
+    """Variance anisotropy, compressibility and θ_BV under the spectrum; the scale-dependent
+    anisotropy spectrum only on request."""
+    import plotly.graph_objects as go
+    from physics import angle_deg, field_aligned, log_bin_spectrum
+    from plots import lab_style, auto_legend, PSD_CONFIG
+    st.markdown("#### Anisotropy")
+    values = np.ascontiguousarray(df[comps].to_numpy(dtype=np.float64))
+    a = _anisotropy(values)
+    theta, note = None, ""
+    if plasma and plasma[0].get('v_vec') is not None:
+        b_mean = a['e_par'] if coord == 'GSE' else plasma[0]['b_vec']
+        theta = angle_deg(b_mean, plasma[0]['v_vec'])
+        if theta >= 60:
+            note = ("The flow is close to perpendicular to the field, so the spacecraft samples mostly k⊥: "
+                    "the spectral index is that of the perpendicular spectrum, near −5/3 in the inertial range.")
+        elif theta <= 30:
+            note = ("The flow is close to parallel to the field, so the spacecraft samples mostly k∥, where "
+                    "critical balance predicts a steeper spectrum near −2 (Horbury et al. 2008; Podesta 2009). "
+                    "A steeper index here does not mean a different cascade.")
+        else:
+            note = ("At intermediate θ_BV the spacecraft samples a mixture of k⊥ and k∥: the index lies between the "
+                    "perpendicular (≈ −5/3) and parallel (≈ −2) values (Horbury et al. 2008; Chen et al. 2011).")
+    rows = [("Variance anisotropy σ²<sub>⊥</sub>/σ²<sub>∥</sub>", f"{a['A']:.3g}"),
+            ("Compressibility σ²(|B|)/Σσ²(B<sub>i</sub>)", f"{a['C']:.3g}"),
+            ("δB/B₀", f"{a['dB_B0']:.3g}"),
+            ("|⟨B⟩|", f"{a['B0']:.3g} nT"),
+            ("θ<sub>BV</sub> (mean field to mean ion flow)", f"{theta:.0f}°" if theta is not None
+             else "<span class='word'>needs the plasma parameters</span>")]
+    c1, c2 = st.columns([2, 3])
+    c1.markdown(_table_html(rows), unsafe_allow_html=True)
+    c2.caption("Fluctuations about the interval mean field ⟨B⟩. σ²⊥/σ²∥ is 2 for isotropic fluctuations and "
+               "≫ 2 for transverse, Alfvénic ones; the solar wind typically gives about 10 (Belcher and Davis 1971; "
+               "Smith et al. 2006). The compressibility is near 0 for incompressible, Alfvénic fluctuations "
+               "and rises with compressive (slow or mirror mode) content. " + note)
+    if not st.toggle("Anisotropy Spectrum", key="psd_aniso",
+                     help="Power across and along ⟨B⟩ against frequency (two more spectra)"):
+        return
+    e_par, e1, e2 = field_aligned(values)
+    t = df.index.values.astype('datetime64[ns]')
+    fs = _fs_override(df, info)
+    p_par = cached_psd(values @ e_par, t, fs)
+    p_perp = cached_psd(values @ e1, t, fs).power + cached_psd(values @ e2, t, fs).power
+    f = p_par.frequencies
+    ok = (f > 0) & (p_par.power > 0) & (p_perp > 0)
+    lf, lpar = log_bin_spectrum(f[ok], p_par.power[ok])
+    _, lperp = log_bin_spectrum(f[ok], p_perp[ok])
+    fb = 10 ** lf
+    ratio, comp = 10 ** (lperp - lpar), 10 ** lpar / (10 ** lpar + 10 ** lperp)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=fb, y=ratio, mode='lines', name="P<sub>⊥</sub>/P<sub>∥</sub>",
+                             line=dict(color='black', width=2)))
+    fig.add_trace(go.Scatter(x=fb, y=comp, mode='lines', name="P<sub>∥</sub>/(P<sub>∥</sub> + P<sub>⊥</sub>)",
+                             line=dict(color='#d62728', width=1.6)))
+    fig.add_hline(y=2, line=dict(color='#888', dash='dash', width=1))
+    for lbl, fv in scales:
+        if fb[0] <= fv <= fb[-1]:
+            fig.add_vline(x=fv, line=dict(color='#888', dash='dot', width=1))
+            fig.add_annotation(x=np.log10(fv), y=1, xref='x', yref='paper', text=lbl, showarrow=False,
+                               yanchor='bottom', font=dict(size=12, color='#555'))
+    lab_style(fig, height=420, xtitle="Frequency [Hz]", ytitle="Ratio", logx=True, logy=True,
+              title=_interval_title(probe, "Anisotropy of B", coord, df.index))
+    fig.update_yaxes(dtick=None)
+    methods = (f"The magnetic fluctuations from MMS{probe} {df.attrs.get('instrument', '')} {_period(df)} were "
+               f"projected on the direction of the interval mean field and two directions perpendicular to it. "
+               f"Spectra of each projection were computed with Welch's method (Hann window, {psd.nperseg:,}-sample "
+               f"segments overlapping by half, linear detrending) and averaged in 20 logarithmic bins per decade; "
+               f"P⊥ is the sum of the two perpendicular spectra. The dashed line marks P⊥/P∥ = 2, isotropy.")
+    _show(auto_legend(fig, width=900), "anisotropy_spectrum", methods, PSD_CONFIG)
+    st.caption("P⊥/P∥ above 2: transverse fluctuations dominate at that frequency. The compressive fraction "
+               "P∥/(P∥ + P⊥) often rises through the ion range, where kinetic Alfvén fluctuations become "
+               "compressive (Kiyani et al. 2013; Chen and Boldyrev 2017). One global mean field is used, so "
+               "low frequencies mix in the rotation of the field itself.")
 
 
 _RANGE_RULES = (
@@ -2189,7 +2405,14 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
                          psd_units=_psd_unit(_unit_of(key, df)), hlines=hlines, normalize=normalize,
                          title=_interval_title(probe, f"{df.attrs.get('instrument', key)} {_var_label(df, col)}",
                                                coord, df.index))
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    methods = (f"The wavelet spectrogram of the {_var_label(df, col)} from {_data_sentence(key, df, info)} was computed "
+               f"with the Morlet wavelet (ω₀ = 6; Torrence and Compo 1998) at {len(freqs)} logarithmically spaced "
+               f"frequencies from {freqs.min():.3g} to {freqs.max():.3g} Hz"
+               + (f", after averaging in blocks of {factor} samples ({1 / dt:.4g} samples/s)" if factor > 1 else "")
+               + ". Power is scaled to a one-sided spectral density, 2Δt|W|²"
+               + (", and divided by its time average at each frequency" if normalize else "")
+               + "; values inside the cone of influence are shaded.")
+    _show(fig, "wavelet", methods)
     st.caption(f"Morlet wavelet (ω₀ = 6, Torrence & Compo 1998), {len(freqs)} log-spaced frequencies. "
                f"Power is scaled to a one-sided PSD (2Δt|W|²), so it is comparable with the Welch spectrum. "
                f"Pale area: cone of influence, where edge effects reduce the power; data gaps are left blank. "
@@ -2367,7 +2590,16 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
             top = max(np.nanmax(y) for y in ys)
             fig.update_yaxes(dtick=None, range=[np.log10(h_floor / 2), np.log10(top * 2)])
         fig.update_layout(bargap=0, hovermode='x unified')
-        st.plotly_chart(auto_legend(fig, width=760), width="stretch", config=PLOTLY_CONFIG)
+        methods = (f"The probability density of {name}"
+                   + (f", with increments δx(τ) = x(t + τ) − x(t) at τ = {lag * dt:.4g} s on a uniform grid,"
+                      if quantity == "Increments" else "")
+                   + f" was estimated from {_data_sentence(key, df, info)}"
+                   + (f" with a histogram of {bins} bins" if plot_type != "Kernel Density" else "")
+                   + (" and" if plot_type == "Both" else "")
+                   + (f" with a {kernel} kernel density estimate (bandwidth {bw:g} × Silverman's rule)"
+                      if plot_type != "Histogram" else "")
+                   + (", standardised to zero mean and unit variance" if standard else "") + ".")
+        _show(auto_legend(fig, width=760), "pdf", methods)
         if plot_type != "Histogram":
             st.caption("With many samples every kernel gives nearly the same curve; the kernel shape matters "
                        "for small samples and wide bandwidths. Change Bandwidth × to see the effect.")
@@ -2438,7 +2670,13 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         unit_p = (unit if unit.isalpha() else f"({unit})") + "<sup>p</sup>"
         lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle=f"S<sub>p</sub>(τ) [{unit_p}]" if unit else "S<sub>p</sub>(τ)",
                   logx=True, logy=True, title="Structure Functions")
-        st.plotly_chart(auto_legend(fig, width=600), width="stretch", config=PLOTLY_CONFIG)
+        sf_methods = (f"Structure functions S_p(τ) = ⟨|δx(τ)|^p⟩, p = 1–6, of the "
+                      f"{'vector magnitude of the increments' if col == 'Vector' else 'increments of ' + _col_name(col)} "
+                      f"were computed from {_data_sentence(key, df, info)} on a uniform {dt:.3g} s grid, skipping data "
+                      f"gaps, at {len(lags)} logarithmically spaced lags from {tau[0]:.3g} to {tau[-1]:.3g} s. "
+                      f"The scale-dependent kurtosis is K(τ) = ⟨δx_i⁴⟩/⟨δx_i²⟩²"
+                      + (", averaged over the components." if col == 'Vector' else "."))
+        _show(auto_legend(fig, width=600), "structure_functions", sf_methods)
     with right:
         fig = go.Figure()
         if col == "Vector" and sf['K_comp'].shape[1] > 1:
@@ -2452,7 +2690,7 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle="Kurtosis K(τ)", logx=True, logy=True,
                   title="Scale-Dependent Kurtosis")
         fig.update_yaxes(dtick=None)
-        st.plotly_chart(auto_legend(fig, width=600), width="stretch", config=PLOTLY_CONFIG)
+        _show(auto_legend(fig, width=600), "kurtosis", sf_methods)
 
     st.markdown("#### Scaling Exponents ζ<sub>p</sub>", unsafe_allow_html=True)
     lo_d, hi_d = float(np.log10(tau[0])), float(np.log10(tau[-1]))
@@ -2481,7 +2719,11 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         fig.add_trace(go.Scatter(x=pp, y=sl, mode='lines', name='She–Lévêque', line=dict(color='#1f77b4', dash='dot')))
         lab_style(fig, height=380, xtitle="Order p", ytitle="ζ<sub>p</sub> / ζ<sub>3</sub>")
         fig.update_xaxes(range=[0, 6.5])
-        st.plotly_chart(auto_legend(fig, width=700), width="stretch", config=PLOTLY_CONFIG)
+        _show(auto_legend(fig, width=700), "scaling_exponents",
+              sf_methods + f" Scaling exponents ζ_p were fitted by least squares in log–log space over "
+              f"τ = {10 ** rng[0]:.3g}–{10 ** rng[1]:.3g} s"
+              + (" against S_3 (extended self-similarity; Benzi et al. 1993)" if ess else "")
+              + " and normalised by ζ_3.")
     with g2:
         st.dataframe(pd.DataFrame({'p': orders,
                                    'ζ_p (fit)': [f"{z:.3f} ± {e:.3f}" for z, e in zip(zs, es)],
@@ -2495,6 +2737,208 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         "ζ_p are normalised by ζ_3 so they compare with K41 (p/3) and She & Lévêque (1994). "
         f"With {n:,} samples, orders above about p = {p_max} are not converged (Dudok de Wit 2004) and drawn faded. "
         "Long series use every k-th increment, at most 2 million per lag.")
+
+
+# ============================================================================
+# Energy cascade rate (Politano–Pouquet third-order law)
+# ============================================================================
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def _cascade_inputs(probe: str, trange: tuple):
+    """Ion moments (FPI DIS) with the magnetic field averaged onto their time stamps.
+
+    Burst moments first for intervals up to 3 h, fast survey otherwise. Returns arrays on
+    the FPI time stamps: t (ns), v (km/s, GSE), b (nT, GSE), n (cm⁻³), and the median T_i (eV).
+    """
+    from datetime import datetime
+    from downloader import load_mms_universal, load_products
+    fmt = '%Y-%m-%d %H:%M:%S'
+    dur = (datetime.strptime(trange[1], fmt) - datetime.strptime(trange[0], fmt)).total_seconds()
+    errors = []
+    for rate in (('brst', 'fast') if dur <= 3 * 3600 else ('fast', 'brst')):
+        try:
+            v = load_products(resolve('fpi', probe, rate, 'dis-moms', 'Bulk velocity', '', 'gse'), list(trange))['DIS']
+            n = load_products(resolve('fpi', probe, rate, 'dis-moms', 'Number density'), list(trange))['DIS']
+            t = load_products(resolve('fpi', probe, rate, 'dis-moms', 'Temperature'), list(trange))['DIS']
+            fgm = load_mms_universal(instrument='fgm', trange=list(trange), probe=probe,
+                                     data_rate='brst' if rate == 'brst' else 'srvy', level='l2', coord='gse')['FGM']
+        except Exception as e:
+            errors.append(f"{rate}: {e}")
+            continue
+        if len(v) < 50:
+            errors.append(f"{rate}: only {len(v)} samples")
+            continue
+        tf = v.index.values.astype('datetime64[ns]').astype('int64')
+        dens = n['N'].reindex(v.index, method='nearest').to_numpy(dtype=float)
+        # Field averaged over each FPI sampling interval (boxcar between mid-points)
+        edges = np.concatenate([[tf[0] - (tf[1] - tf[0]) / 2], (tf[1:] + tf[:-1]) / 2,
+                                [tf[-1] + (tf[-1] - tf[-2]) / 2]])
+        tb = fgm.index.values.astype('datetime64[ns]').astype('int64')
+        slot = np.searchsorted(edges, tb) - 1
+        ok = (slot >= 0) & (slot < len(tf))
+        bvals = fgm[['Bx', 'By', 'Bz']].to_numpy(dtype=float)
+        ok &= np.all(np.isfinite(bvals), axis=1)
+        cnt = np.bincount(slot[ok], minlength=len(tf)).astype(float)
+        b = np.column_stack([np.bincount(slot[ok], weights=bvals[ok, j], minlength=len(tf)) for j in range(3)])
+        with np.errstate(invalid='ignore', divide='ignore'):
+            b /= cnt[:, None]
+        t_i = float(np.nanmedian((t['T_par'] + 2 * t['T_perp']) / 3))
+        return dict(t=tf, v=v[['Vx', 'Vy', 'Vz']].to_numpy(dtype=float), b=b, n=dens, t_i=t_i, rate=rate,
+                    source=f"FPI DIS {'burst' if rate == 'brst' else 'fast survey'} moments and FGM "
+                           f"{'burst' if rate == 'brst' else 'survey'}, field averaged over each FPI sample")
+    raise ValueError("no FPI ion moments for this interval (" + "; ".join(errors) + ")")
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=16)
+def _cascade(v: np.ndarray, b_a: np.ndarray, dt: float, max_lag: int):
+    from physics import cascade_rate, log_lags
+    lags = log_lags(len(v), max_lag, 30)
+    return lags, cascade_rate(v, b_a, lags, dt)
+
+
+_SUP = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+
+
+def _sci(x: float, digits: int = 3) -> str:
+    """5.45e+07 -> '5.45 × 10⁷'; plain numbers between 0.01 and 10⁴ stay plain."""
+    if not np.isfinite(x):
+        return "–"
+    if x == 0 or 1e-2 <= abs(x) < 1e4:
+        return f"{x:.{digits}g}"
+    m, e = f"{x:.{digits - 1}e}".split('e')
+    return f"{m} × 10{str(int(e)).translate(_SUP)}"
+
+
+def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from physics import alfven_units, correlation_time, angle_deg, _E, _MP
+    from plots import lab_style, auto_legend
+    st.markdown("### Energy Cascade Rate")
+    probe, trange = _plasma_probe(info), info.get('trange')
+    if not probe or not trange or not trange[0]:
+        st.info("Needs an MMS interval loaded from the SDC: the rate is computed from the FPI ion "
+                "moments and FGM field of that spacecraft.")
+        return
+    key = (probe, tuple(trange))
+    store = st.session_state.setdefault('cascade_inputs', {})
+    if key not in store:
+        st.markdown(f"<p class='lede'>The third-order law of Politano and Pouquet (1998) gives the rate at which "
+                    f"energy flows through the inertial range. It needs the ion velocity and density with the "
+                    f"magnetic field, so this downloads the FPI ion moments and FGM data of MMS{probe} for the "
+                    f"loaded interval.</p>", unsafe_allow_html=True)
+        if st.button("Compute Cascade Rate", type="primary", key="cascade_go"):
+            try:
+                with st.spinner("Loading FPI ion moments and FGM"):
+                    store[key] = _cascade_inputs(probe, tuple(trange))
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+        return
+    inp = store[key]
+    df = pd.DataFrame(np.column_stack([inp['v'], inp['b'], inp['n']]),
+                      index=pd.to_datetime(inp['t']), columns=['vx', 'vy', 'vz', 'bx', 'by', 'bz', 'n'])
+    _, grid, dt = _on_grid(df, list(df.columns))
+    v, bnt, dens = grid[:, :3], grid[:, 3:6], grid[:, 6]
+    n0 = float(np.nanmean(dens))
+    b_a = alfven_units(bnt, n0)
+    nsamp = int(np.isfinite(v[:, 0]).sum())
+    dur = nsamp * dt
+
+    c1, c2 = st.columns([1, 2])
+    max_s = c1.number_input("Largest Lag [s]", min_value=float(f"{10 * dt:.3g}"),
+                            max_value=float(f"{len(v) * dt / 2:.4g}"),
+                            value=float(f"{len(v) * dt / 4:.3g}"), format="%.4g", key=f"cas_max_{key}")
+    lags, res = _cascade(np.ascontiguousarray(v), np.ascontiguousarray(b_a), dt, max(2, int(max_s / dt)))
+    tau = lags * dt
+    speed = res['speed']
+
+    # Inertial range: from the ion scale (larger of ρ_i and d_i, Taylor-shifted) to the correlation time
+    b0 = float(np.linalg.norm(np.nanmean(bnt, axis=0)))
+    d_i = 227.7 / np.sqrt(n0)                                               # km
+    rho_i = np.sqrt(2 * inp['t_i'] * _E / _MP) / (_E * b0 * 1e-9 / _MP) / 1e3   # km
+    tau_i = max(d_i, rho_i) / speed
+    tau_c = correlation_time(bnt, dt)
+    ok_rng = np.isfinite(tau_c) and tau_c > tau_i
+    lo_d, hi_d = float(np.log10(tau[0])), float(np.log10(tau[-1]))
+    if ok_rng:
+        dflt = (float(np.clip(np.log10(tau_i), lo_d, hi_d)), float(np.clip(np.log10(tau_c), lo_d, hi_d)))
+    else:
+        dflt = (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
+    if dflt[1] - dflt[0] < 0.1:
+        dflt = (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
+    rng = c2.slider("Average Over log₁₀ τ [s]", lo_d, hi_d, dflt, step=0.05, key=f"cas_rng_{key}",
+                    help="Defaults to the inertial range, from the ion scale to the correlation time")
+    sel = (tau >= 10 ** rng[0]) & (tau <= 10 ** rng[1]) & np.isfinite(res['eps'])
+
+    fig = go.Figure()
+    if ok_rng:
+        fig.add_vrect(x0=tau_i, x1=tau_c, fillcolor="rgba(53,102,214,0.07)", line_width=0, layer='below')
+    for name, k, color, width in (("ε<sup>+</sup>", 'eps_p', '#d62728', 1.2), ("ε<sup>−</sup>", 'eps_m', '#1f77b4', 1.2),
+                                  ("ε", 'eps', 'black', 2.0)):
+        y = res[k]
+        fig.add_trace(go.Scatter(x=tau, y=np.abs(y), mode='lines', name=name, line=dict(color=color, width=width),
+                                 opacity=1 if k == 'eps' else 0.7))
+        pos = y > 0
+        fig.add_trace(go.Scatter(x=tau[pos], y=y[pos], mode='markers', showlegend=False, hoverinfo='skip',
+                                 marker=dict(color=color, size=7 if k == 'eps' else 5, symbol='circle'),
+                                 error_y=dict(type='data', array=res['err'][pos], visible=True, thickness=1, color='#999')
+                                 if k == 'eps' else None))
+        fig.add_trace(go.Scatter(x=tau[~pos], y=-y[~pos], mode='markers', showlegend=False, hoverinfo='skip',
+                                 marker=dict(color=color, size=7 if k == 'eps' else 5, symbol='circle-open',
+                                             line=dict(width=1.2))))
+    for t_, lbl in ((tau_i, "ion scale"), (tau_c, "τ<sub>c</sub>")):
+        if np.isfinite(t_) and tau[0] <= t_ <= tau[-1]:
+            fig.add_vline(x=t_, line=dict(color='#888', dash='dot', width=1))
+            # Annotations on a log axis take log10 of the position
+            fig.add_annotation(x=np.log10(t_), y=1, xref='x', yref='paper', text=lbl, showarrow=False,
+                               yanchor='bottom', font=dict(size=12, color='#555'))
+    lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle="|ε| [J kg<sup>−1</sup> s<sup>−1</sup>]",
+              logx=True, logy=True, title=f"MMS{probe} Energy Cascade Rate")
+    methods = (
+            f"The energy cascade rate was estimated from the third-order law of Politano and Pouquet (1998) using "
+            f"MMS{probe} {inp['source']}, {_period(df)}. With the Elsasser fields z± = v ± b, b = B/√(μ₀ρ) with "
+            f"the mean density n = {n0:.3g} cm⁻³, and Taylor's hypothesis along the mean flow U = {speed:.0f} km/s, "
+            f"ε± = 3⟨(δz∓·Û)|δz±|²⟩/(4Uτ) and ε = (ε⁺ + ε⁻)/2 at {len(lags)} logarithmically spaced lags from "
+            f"{tau[0]:.3g} s to {tau[-1]:.3g} s. Increments were taken on a uniform {dt:.3g} s grid and skip data "
+            f"gaps. ε was averaged over τ = {10 ** rng[0]:.3g}–{10 ** rng[1]:.3g} s"
+            + (f", between the ion scale ({tau_i:.3g} s) and the correlation time ({tau_c:.3g} s)." if ok_rng else "."))
+    _show(auto_legend(fig, width=900), "cascade_rate", methods)
+    eps_sel = res['eps'][sel]
+    rho = n0 * 1e6 * _MP
+    left, right = st.columns(2, gap="large")
+    with left:
+        if len(eps_sel):
+            m, sd = float(np.mean(eps_sel)), float(np.std(eps_sel))
+            frac = float(np.mean(eps_sel > 0))
+            rows = [("ε, mean over the range", f"({_sci(m)}) ± {_sci(sd, 2)} J kg⁻¹ s⁻¹"),
+                    ("ε⁺, ε⁻", f"{_sci(float(np.mean(res['eps_p'][sel])))}, "
+                               f"{_sci(float(np.mean(res['eps_m'][sel])))} J kg⁻¹ s⁻¹"),
+                    ("ρε", f"{_sci(m * rho)} W m⁻³"),
+                    ("Lags with ε > 0", f"{frac * 100:.0f} % of {int(sel.sum())}")]
+        else:
+            rows = [("ε", "no lags in the chosen range")]
+        n_corr = dur / tau_c if np.isfinite(tau_c) else float('nan')
+        rows += [("Mean flow U", f"{speed:.0f} km/s"),
+                 ("θ<sub>BV</sub>", f"{angle_deg(np.nanmean(bnt, axis=0), np.nanmean(v, axis=0)):.0f}°"),
+                 ("n, |B₀|", f"{n0:.3g} cm⁻³, {b0:.3g} nT"),
+                 ("Ion scale, τ<sub>c</sub>", f"{tau_i:.3g} s, {tau_c:.3g} s" if np.isfinite(tau_c) else f"{tau_i:.3g} s, –"),
+                 ("Correlation times in the interval", f"{n_corr:.0f}" if np.isfinite(n_corr) else "–"),
+                 ("Samples", f"{nsamp:,} at {dt:.3g} s")]
+        st.markdown(_table_html(rows), unsafe_allow_html=True)
+    right.caption(
+        "Filled markers: ε > 0, a direct cascade towards small scales. Open markers: ε < 0. Error bars on ε are "
+        "standard errors counting one independent sample per lag length. The shaded band is the inertial range, "
+        "from the Taylor-shifted ion scale (the larger of ρ_i and d_i) to the correlation time of B. The law assumes "
+        "homogeneous, isotropic, incompressible turbulence and Taylor's hypothesis; in the magnetosheath, "
+        "compressible corrections can change ε by a factor of a few (Andrés et al. 2019; Hadid et al. 2018). "
+        "Typical values: 10²–10⁴ J kg⁻¹ s⁻¹ in the solar wind at 1 au, 10⁵–10⁸ in the magnetosheath "
+        "(Bandyopadhyay et al. 2018).")
+    if np.isfinite(n_corr) and n_corr < 10:
+        st.warning(f"The interval spans only about {n_corr:.0f} correlation times. Third-order moments converge "
+                   "slowly (Podesta et al. 2009; Hadid et al. 2018): treat ε as an order of magnitude.")
+    if not ok_rng:
+        st.caption("The correlation time is not longer than the ion scale here, so no inertial range is marked.")
 
 
 # ============================================================================
@@ -2559,7 +3003,12 @@ and PVI > 8 of the most intense ones. Each value is placed at the centre of its 
     lab_style(fig, height=430, xtitle="Epoch [UTC]", ytitle=f"PVI ({label}, τ = {lag * dt:.3g} s)",
               title=_interval_title(probe, f"PVI of {label}", coord, df.index))
     fig.update_layout(showlegend=False, hovermode='x')
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    methods = (f"The partial variance of increments, PVI = |ΔB(t, τ)|/√⟨|ΔB|²⟩ (Greco et al. 2008), was computed from "
+               f"{_data_sentence(key, df, info)} on a uniform {dt:.3g} s grid at τ = {lag * dt:.3g} s ({lag} "
+               f"sample{'s' if lag != 1 else ''}), with the average taken "
+               + (f"over a moving window of {window * dt:.3g} s" if window else "over the whole interval")
+               + f". Events are contiguous runs above θ = {threshold:g}.")
+    _show(fig, "pvi", methods)
 
     flat = structure_functions(vals, np.array([int(lag)]), orders=(2,))['K'][0]
     c1, c2 = st.columns(2, gap="large")
@@ -2847,6 +3296,7 @@ PAGE_TITLES = {
     'render_wavelet_analysis': "Wavelet Spectrogram",
     'render_pdf_analysis': "PDF and Moments",
     'render_sf_analysis': "Structure Functions",
+    'render_cascade_analysis': "Energy Cascade Rate",
     'render_pvi_analysis': "Partial Variance of Increments (PVI)",
 }
 
@@ -2878,8 +3328,16 @@ def main():
                     page('wavelet', render_wavelet_analysis, 'wavelet')],
         "Statistics": [page('pdf', render_pdf_analysis, 'pdf'),
                        page('sf', render_sf_analysis, 'structure-functions'),
+                       page('cascade', render_cascade_analysis, 'cascade-rate'),
                        page('pvi', render_pvi_analysis, 'pvi')],
     }, position="sidebar", expanded=True)
+    _open_link()
+    _sync_link()
+    # Logo for the top-left corner while the sidebar is collapsed (hidden otherwise, see styles.py)
+    if st.button("MMS Turbulence Laboratory, home", key="main_logo"):
+        _go('load')
+    if err := st.session_state.pop('link_error', None):
+        st.error(err)
     render_sidebar()
     nav.run()
 

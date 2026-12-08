@@ -2,7 +2,7 @@
 
 ## Purpose
 
-MMS Turbulence Lab is a web application for studying plasma turbulence with data from NASA's Magnetospheric Multiscale (MMS) mission. It reads level 2 data (FSM: level 3) directly from the MMS Science Data Center (SDC) at LASP and turns an interval of interest into the standard set of turbulence diagnostics: event overview, upstream solar wind and region, plasma parameters, power and wavelet spectra, probability density functions, structure functions, scale-dependent kurtosis and the partial variance of increments (PVI). Everything runs in the browser, with no local installation or data download needed.
+MMS Turbulence Lab is a web application for studying plasma turbulence with data from NASA's Magnetospheric Multiscale (MMS) mission. It reads level 2 data (FSM: level 3) directly from the MMS Science Data Center (SDC) at LASP and turns an interval of interest into the standard set of turbulence diagnostics: event overview, upstream solar wind and region, plasma parameters, power and wavelet spectra, probability density functions, structure functions, scale-dependent kurtosis, the energy cascade rate and the partial variance of increments (PVI). Everything runs in the browser, with no local installation or data download needed.
 
 - Live app: https://mms-turbulence-lab.streamlit.app
 - Source: https://github.com/dwojcik1/mms-data-slicer
@@ -20,13 +20,14 @@ The app is organised as a sequence of pages in the sidebar, grouped by step.
 | | Interval Summary | Coverage and gaps, mean field, fluctuation amplitude, variance anisotropy, correlation time, stationarity, statistics of every variable. |
 | | Solar Wind and Region | Upstream solar wind from OMNI, the position against model magnetopause and bow shock, the region label, and the measured field against IGRF plus Tsyganenko T96. |
 | Plasma | Plasma Parameters | β, Alfvén speed and Mach number, characteristic frequencies, inertial lengths, gyroradii, their Taylor-shifted frequencies and the spacecraft separation in plasma scales. |
-| Spectra | Power Spectral Density (PSD) | Welch spectrum of a variable or of the trace of a vector, split into power-law ranges and classified against the plasma scales. |
+| Spectra | Power Spectral Density (PSD) | Welch spectrum of a variable or of the trace of a vector, split into power-law ranges and classified against the plasma scales; variance anisotropy, compressibility and θ_BV below it. |
 | | Wavelet Spectrogram | Morlet wavelet power in PSD units with the cone of influence and the plasma frequencies. |
 | Statistics | PDF and Moments | PDFs of values or increments, kernel density estimates, moments with uncertainties, turbulence intensity. |
 | | Structure Functions | S_p(τ) up to order 6, scale-dependent kurtosis, scaling exponents ζ_p, extended self-similarity. |
+| | Energy Cascade Rate | Politano–Pouquet third-order law from FPI ion moments and FGM, ε against lag with the inertial range marked. |
 | | Partial Variance of Increments (PVI) | PVI at any lag, with the strongest events listed. |
 
-The sidebar is the command centre: it shows the loaded data, steps to the window before or after, reopens recent requests, sets the plot resolution and holds the export tools.
+The sidebar is the command centre: it shows the loaded data, steps to the window before or after, reopens recent requests, sets the plot resolution and holds the export tools and the share link. The address carries the request (?sc, t0, t1, p), so a link or a reload reopens the same interval and page. Every analysis figure has an Export Figure menu: PDF or SVG at 88 or 180 mm, fixed font, and a methods paragraph.
 
 ## Data
 
@@ -67,6 +68,8 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
   - S_p(τ) = ⟨|δx(τ)|^p⟩ for p = 1 to 6.
   - Scale-dependent kurtosis K(τ) = ⟨δx⁴⟩/⟨δx²⟩².
   - Scaling exponents with extended self-similarity (Benzi et al. 1993), compared with the K41 and She–Lévêque predictions.
+- **Energy cascade rate:** ε± = 3⟨(δz∓·Û)|δz±|²⟩/(4Uτ) with Elsasser fields z± = v ± b, b = B/√(μ₀ρ) at the mean density, Taylor's hypothesis along the mean flow U (Politano and Pouquet 1998; Sorriso-Valvo et al. 2007). FPI DIS moments (burst for intervals up to 3 h, else fast) with FGM averaged over each FPI sample. The inertial range runs from the Taylor-shifted larger of ρ_i and d_i to the correlation time of B; standard errors count one independent sample per lag.
+- **Anisotropy:** σ²⊥/σ²∥ about the interval mean field, compressibility σ²(|B|)/Σσ²(B_i), θ_BV between the mean field and the mean ion flow, and on request P⊥/P∥ against frequency.
 - **PVI:** |ΔB(t, τ)| / √⟨|ΔB|²⟩ (Greco et al. 2008, 2018), averaged over the whole interval or over a moving window. Each value is placed at the centre of its increment.
 - **Gaps:** all increments are computed on a uniform time grid with gaps as NaN, so an increment never spans a data gap.
 
@@ -105,7 +108,8 @@ The sidebar is the command centre: it shows the loaded data, steps to the window
 | `main.py` | Streamlit app: navigation, data form, sidebar, analysis pages, export |
 | `catalog.py` | Instruments, data rates, datatypes, variables and units |
 | `downloader.py` | SDC and CDAWeb access, OMNI solar wind, CDF reading, file and dataset caches, availability, download estimate |
-| `physics.py` | Spectra, range fitting and classification, wavelets, statistics, structure functions, PVI, plasma parameters, formation geometry, boundary models, region, Tsyganenko field |
+| `physics.py` | Spectra, range fitting and classification, wavelets, statistics, structure functions, cascade rate, anisotropy, PVI, plasma parameters, formation geometry, boundary models, region, Tsyganenko field |
+| `export.py` | Journal-width PDF and SVG figures with fixed fonts, redrawn with Matplotlib on request |
 | `plots.py` | Plotly figures, spectrograms, automatic legend placement, orbit plots |
 | `styles.py` | Theme |
 | `mission_svg.py` | Diagrams in the Mission Info dialog |

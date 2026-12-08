@@ -483,6 +483,21 @@ def _get_cached_css() -> str:
     section[data-testid="stSidebar"] .st-key-sb_logo button p {{ font-size: 0 !important; }}
     section[data-testid="stSidebar"] .st-key-sb_logo button:hover {{ opacity: 0.85; }}
     section[data-testid="stSidebar"] .st-key-sb_logo button:focus-visible {{ box-shadow: {FOCUS_RING} !important; }}
+    /* The same logo in the top-left corner while the sidebar is collapsed */
+    .st-key-main_logo {{ display: none; }}
+    .stApp:has(section[data-testid="stSidebar"][data-collapsed="true"]) .st-key-main_logo {{
+        display: block; position: fixed; top: 11px; left: 58px; width: 96px; z-index: 999991;
+    }}
+    .st-key-main_logo button, .st-key-main_logo button:hover,
+    .st-key-main_logo button:focus, .st-key-main_logo button:active {{
+        width: 96px; height: 39px; min-height: 0; padding: 0;
+        border: none !important; border-radius: 4px; transform: none !important;
+        background: transparent url('app/static/logo.png') left center / contain no-repeat !important;
+        color: transparent !important; box-shadow: none !important;
+    }}
+    .st-key-main_logo button p {{ font-size: 0 !important; }}
+    .st-key-main_logo button:hover {{ opacity: 0.85; }}
+    .st-key-main_logo button:focus-visible {{ box-shadow: {FOCUS_RING} !important; }}
     table.lab-stats td span.word {{ font-family: "Source Sans", "Source Sans Pro", sans-serif; }}
     table.lab-stats td:last-child {{
         text-align: right;
