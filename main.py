@@ -379,7 +379,7 @@ def render_data_loader():
             This work relies on the efforts of the whole MMS team, including instrument development,
             science operations and the Science Data Center at the University of Colorado.
             <a href="https://doi.org/10.1007/s11214-015-0164-9" target="_blank">Burch et al. 2016, Space Sci. Rev.</a>
-            <p class="author">Built by <a href="https://dwojcik1.github.io" target="_blank">Dariusz Wójcik</a></p>
+            <p class="author">Built by <a href="https://dwojcik1.github.io" target="_blank">Dariusz A. Wójcik</a></p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1066,7 +1066,7 @@ def render_sidebar() -> int:
                     help="Show how long downloads and computations take")
         st.markdown(
             "<div class='sidebar-author'>Built by "
-            "<a href='https://dwojcik1.github.io' target='_blank'>Dariusz Wójcik</a></div>",
+            "<a href='https://dwojcik1.github.io' target='_blank'>Dariusz A. Wójcik</a></div>",
             unsafe_allow_html=True,
         )
     st.session_state["subsample_pts"] = pts

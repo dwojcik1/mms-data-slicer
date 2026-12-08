@@ -75,7 +75,7 @@ Python 3.14 needs numpy 2.3 or newer (pinned in `requirements.txt`).
 
 ## Author
 
-Dariusz Wójcik, https://dwojcik1.github.io
+Dariusz A. Wójcik, https://dwojcik1.github.io
 
 ## Acknowledgements
 

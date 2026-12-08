@@ -6,7 +6,7 @@ MMS Turbulence Lab is a web application for studying plasma turbulence with data
 
 - Live app: https://mms-turbulence-lab.streamlit.app
 - Source: https://github.com/dwojcik1/mms-data-slicer
-- Author: Dariusz Wójcik, https://dwojcik1.github.io
+- Author: Dariusz A. Wójcik, https://dwojcik1.github.io
 
 ## Workflow
 
